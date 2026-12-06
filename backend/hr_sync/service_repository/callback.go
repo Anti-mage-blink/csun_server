@@ -153,6 +153,7 @@ var (
 
 // HandleEmpAdd
 func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackParams) error {
+	log.Printf("[HRSync Callback] 进入 HandleEmpAdd")
 	// 0. 拿出员工id并赋给Hao2EmpID
 	var empIDs []string
 	if err := json.Unmarshal(params.Data, &empIDs); err != nil || len(empIDs) == 0 {
@@ -204,6 +205,7 @@ func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackPara
 // 传入参数：CallbackParams，其他看着办
 // 要求：每个http请求调用，都用Go经典的net/http
 func (s *callbackService) HandleEmpLeaveOrDelete(ctx context.Context, params *CallbackParams) error {
+	log.Printf("[HRSync Callback] 进入 HandleEmpLeaveOrDelete")
 	// 处理过程
 	// 0. 拿出CallbackParams中Data字段列表中的员工id（假设只有1个），赋给Hao2EmpID
 	var empIDs []string
@@ -280,10 +282,12 @@ func (s *callbackService) HandleEmpLeaveOrDelete(ctx context.Context, params *Ca
 
 // 创建http Client
 func CreateHttpClient() *http.Client {
+	log.Printf("[HRSync Callback] 进入 CreateHttpClient")
 	return &http.Client{Timeout: 10 * time.Second}
 }
 
 func GetHao2AccessToken(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 GetHao2AccessToken")
 	body, _ := json.Marshal(map[string]string{"corp_id": Hao2CorpID, "app_id": Hao2AppID, "app_secret": Hao2AppSecret})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, Hao2BaseURL+"/api/home/get_token/", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -305,6 +309,7 @@ func GetHao2AccessToken(ctx context.Context, client *http.Client) error {
 }
 
 func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 GetHao2EmpInfo, Hao2EmpID=%s", Hao2EmpID)
 	u := Hao2BaseURL + "/api/employees/" + Hao2EmpID + "/?access_token=" + url.QueryEscape(Hao2AccessToken)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	resp, err := client.Do(req)
@@ -329,6 +334,7 @@ func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
 
 // 定义函数JudgeWhichOrgAndAssign
 func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 JudgeWhichOrgAndAssign, Hao2EmpDepID=%s", Hao2EmpDepID)
 	// 3.1 用株洲公司名查询它的“组织ID”，赋给CurDepID
 	// 调用哪个接口：查找组织
 	u1 := Hao2BaseURL + "/api/departments/search_dept/?access_token=" + url.QueryEscape(Hao2AccessToken) + "&keyword=" + url.QueryEscape(DepNameZhuzhou)
@@ -379,6 +385,7 @@ func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
 }
 
 func GetQwAccessToken(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 GetQwAccessToken")
 	// 构造并发送获取企微 AccessToken 请求
 	u := QwBaseURL + "/cgi-bin/gettoken?corpid=" + url.QueryEscape(QwCorpID) + "&corpsecret=" + url.QueryEscape(QwCorpSecret)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -406,6 +413,7 @@ func GetQwAccessToken(ctx context.Context, client *http.Client) error {
 }
 
 func GetQwUserIDByMobile(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 GetQwUserIDByMobile, EmpMobile=%s", EmpMobile)
 	// 构造并发送手机号换 userid 请求
 	u := QwBaseURL + "/cgi-bin/user/getuserid?access_token=" + url.QueryEscape(QwAccessToken)
 	body, _ := json.Marshal(map[string]string{"mobile": EmpMobile})
@@ -436,6 +444,7 @@ func GetQwUserIDByMobile(ctx context.Context, client *http.Client) error {
 }
 
 func DisableQwMember(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 DisableQwMember, QwUserID=%s", QwUserID)
 	// 构造并发送更新成员（禁用）请求
 	u := QwBaseURL + "/cgi-bin/user/update?access_token=" + url.QueryEscape(QwAccessToken)
 	body, _ := json.Marshal(map[string]string{"userid": QwUserID, "enable": "0"})
@@ -463,6 +472,7 @@ func DisableQwMember(ctx context.Context, client *http.Client) error {
 }
 
 func GetErpAuthorizeCode(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 GetErpAuthorizeCode")
 	// 构造并发送获取 ERP 授权码请求
 	u := ErpBaseURL + "/webapi/OAuth2/GetAuthorizeCode?clientid=" + url.QueryEscape(ErpClientID) + "&clientsecret=" + url.QueryEscape(ErpClientSecret)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -484,6 +494,7 @@ func GetErpAuthorizeCode(ctx context.Context, client *http.Client) error {
 }
 
 func GetErpToken(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 GetErpToken, ErpOrgCode=%s", ErpOrgCode)
 	// 构造并发送 ERP 登录获取 Token 请求
 	q := url.Values{"userCode": {ErpUserCode}, "entcode": {ErpEntcode}, "orgcode": {ErpOrgCode}, "code": {ErpCode}}
 	u := ErpBaseURL + "/webapi/OAuth2/Login?" + q.Encode()
@@ -506,6 +517,7 @@ func GetErpToken(ctx context.Context, client *http.Client) error {
 }
 
 func DisableErpUser(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 DisableErpUser, EmpMobile=%s", EmpMobile)
 	// 构造失效用户请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
 		"Code":      EmpMobile,
@@ -534,6 +546,7 @@ func DisableErpUser(ctx context.Context, client *http.Client) error {
 }
 
 func CreateErpContact(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 CreateErpContact, EmpNum=%s, EmpName=%s", EmpNum, EmpName)
 	// 拆分员工姓名（姓取首字，名取其余字符）
 	runes := []rune(EmpName)
 	var lastName, firstName string
@@ -564,6 +577,7 @@ func CreateErpContact(ctx context.Context, client *http.Client) error {
 }
 
 func CreateErpUser(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 CreateErpUser, EmpMobile=%s, EmpName=%s", EmpMobile, EmpName)
 	// 构造用户请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
 		"Code": EmpMobile, "Name": EmpName, "DisplayName": EmpName,
@@ -588,6 +602,7 @@ func CreateErpUser(ctx context.Context, client *http.Client) error {
 }
 
 func checkErpCreateResult(r io.Reader) error {
+	log.Printf("[HRSync Callback] 进入 checkErpCreateResult")
 	// 解析 U9C 公共响应与明细结果
 	var res struct {
 		ResCode   int    `json:"ResCode"`
