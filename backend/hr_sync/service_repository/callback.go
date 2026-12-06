@@ -1,16 +1,26 @@
 package service_repository
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
 
 	general_service "csun_server-backend/general/service_repository"
 )
 
 const (
-	EventKeyTest = "event_test"
+	EventKeyTest           = "event_test"
+	EventKeyEmployeeAdd    = "employee_add"
+	EventKeyEmployeeLeave  = "employee_leave"
+	EventKeyEmployeeDelete = "employee_delete"
 
 	ResultCodeSuccess = "SUCCESS"
 	ResultCodeFail    = "FAIL"
@@ -53,6 +63,12 @@ func NewMockCallbackService(repo callbackRepository) CallbackService {
 	}
 }
 
+// CallbackParams
+//
+//	{
+//			"key": ""
+//			"data": [员工id]
+//	}
 func (s *callbackService) HandleCallback(ctx context.Context, params *CallbackParams) (*CallbackResult, error) {
 	if params == nil || params.Key == "" {
 		return nil, errors.New("回调事件 key 不能为空")
@@ -66,6 +82,16 @@ func (s *callbackService) HandleCallback(ctx context.Context, params *CallbackPa
 			ResultCode: ResultCodeSuccess,
 			ResultMsg:  ResultMsgOK,
 		}, nil
+	case EventKeyEmployeeAdd:
+		if err := s.HandleEmpAdd(ctx, params); err != nil {
+			return nil, err
+		}
+		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
+	case EventKeyEmployeeLeave, EventKeyEmployeeDelete:
+		if err := s.HandleEmpLeaveOrDelete(ctx, params); err != nil {
+			return nil, err
+		}
+		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
 	default:
 		// 未接入具体同步逻辑前先按规范应答 SUCCESS，避免 2号人事判定回调失败触发重试或停用回调
 		log.Printf("[HRSync Callback] 暂未绑定具体业务处理的事件类型: key=%s", params.Key)
@@ -74,4 +100,518 @@ func (s *callbackService) HandleCallback(ctx context.Context, params *CallbackPa
 			ResultMsg:  ResultMsgOK,
 		}, nil
 	}
+}
+
+// 公共全局变量 统一定义
+const (
+	// 2号人事
+	Hao2BaseURL   = "https://openapi.2haohr.com"
+	Hao2CorpID    = "c211f04d-73f5-4a9f-a177-673978c9b893"
+	Hao2AppID     = "d9f17108980a47d1b6bdc754b1919044"
+	Hao2AppSecret = "c1da0426dcd341e4a17a324c0cf87d7c9f1eacee45e0492ba6b81d333df0e8e6"
+
+	// 去各位续保
+	QwBaseURL    = "https://qyapi.weixin.qq.com"
+	QwCorpID     = "ww1635876265140d51"
+	QwCorpSecret = "JVkh-ZhdIVhr9I41odP4qmNwHZbgh-waqLQuSbuxI5I"
+
+	ErpBaseURL        = "http://111.22.74.80:9001/u9c"
+	ErpUserCode       = "15202987004"
+	ErpEntcode        = "301"
+	ErpZhuzhouOrgCode = "101"
+	ErpChengduOrgCode = "102"
+
+	ErpClientID     = "APP1"
+	ErpClientSecret = "9164cea5b2c248f7b2379722ea03c1b9"
+)
+
+var (
+	// access_token类
+	Hao2AccessToken string
+	QwAccessToken   string
+	ErpCode         string
+	ErpToken        string
+
+	// 员工系统信息
+	Hao2EmpID    string
+	Hao2EmpDepID string
+	QwUserID     string
+
+	// 员工个人信息
+	EmpName   string
+	EmpNum    string
+	EmpMobile string
+
+	// 公司信息
+	DepNameZhuzhou = "湖南世鑫新材料有限公司"
+	DepNameChengdu = "世鑫新材料（成都）有限公司"
+	CurDepID       string
+
+	// 动态确定的访问码
+	ErpOrgCode string
+)
+
+// HandleEmpAdd
+func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackParams) error {
+	// 0. 拿出员工id并赋给Hao2EmpID
+	var empIDs []string
+	if err := json.Unmarshal(params.Data, &empIDs); err != nil || len(empIDs) == 0 {
+		return errors.New("回调数据中员工id为空")
+	}
+	Hao2EmpID = empIDs[0]
+
+	client := CreateHttpClient()
+	// 1. 获取2号人事access_token
+	if err := GetHao2AccessToken(ctx, client); err != nil {
+		return err
+	}
+
+	// 2. 用员工id，查询多项个人信息
+	if err := GetHao2EmpInfo(ctx, client); err != nil {
+		return err
+	}
+
+	// 3. 判断员工在哪个分公司、给ErpOrgCode赋值
+	if err := JudgeWhichOrgAndAssign(ctx, client); err != nil {
+		return err
+	}
+
+	// 不做企微处理
+
+	// 5. “ERP”
+
+	// 5.1 获取授权码
+	if err := GetErpAuthorizeCode(ctx, client); err != nil {
+		return err
+	}
+
+	// 5.2 获取Token
+	if err := GetErpToken(ctx, client); err != nil {
+		return err
+	}
+
+	// 5.3 创建联系对象 CreateErpContact
+	if err := CreateErpContact(ctx, client); err != nil {
+		return err
+	}
+
+	// 5.4 创建用户 CreateErpUser
+	return CreateErpUser(ctx, client)
+}
+
+// 离职和删除事件，调用同一个处理函数HandleEmpLeaveOrDelete
+// 函数名：HandleEmpLeaveOrDelete
+// 传入参数：CallbackParams，其他看着办
+// 要求：每个http请求调用，都用Go经典的net/http
+func (s *callbackService) HandleEmpLeaveOrDelete(ctx context.Context, params *CallbackParams) error {
+	// 处理过程
+	// 0. 拿出CallbackParams中Data字段列表中的员工id（假设只有1个），赋给Hao2EmpID
+	var empIDs []string
+	if err := json.Unmarshal(params.Data, &empIDs); err != nil || len(empIDs) == 0 {
+		return errors.New("回调数据中员工id为空")
+	}
+	Hao2EmpID = empIDs[0]
+
+	client := CreateHttpClient()
+	// 1. 获取2号人事access_token
+	if err := GetHao2AccessToken(ctx, client); err != nil {
+		return err
+	}
+
+	// 2. 用员工id，查询多项个人信息
+	// 调用哪个接口：获取员工信息
+	// 拿到姓名、工号、手机号，分别定义并赋给.http同名变量
+	if err := GetHao2EmpInfo(ctx, client); err != nil {
+		return err
+	}
+
+	// 3. 判断员工在哪个分公司、完成ErpOrgCode的赋值——封装为一个函数
+	if err := JudgeWhichOrgAndAssign(ctx, client); err != nil {
+		return err
+	}
+
+	var wg sync.WaitGroup
+	var qwErr, erpErr error
+
+	// 4. 两路并发的第一路“企业微信”
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		// 4.1 获取AccessToken
+		if qwErr = GetQwAccessToken(ctx, client); qwErr != nil {
+			return
+		}
+
+		// 4.2 手机号换userid
+		if qwErr = GetQwUserIDByMobile(ctx, client); qwErr != nil {
+			return
+		}
+
+		// 4.3 更新成员（禁用）
+		qwErr = DisableQwMember(ctx, client)
+	}()
+
+	// 5. 两路并发的第二路“ERP”
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+
+		// 5.1 获取授权码
+		if erpErr = GetErpAuthorizeCode(ctx, client); erpErr != nil {
+			return
+		}
+
+		// 5.2 获取Token：
+		if erpErr = GetErpToken(ctx, client); erpErr != nil {
+			return
+		}
+
+		// 5.3 失效联系对象CreateErpContact
+		if erpErr = DisableErpUser(ctx, client); erpErr != nil {
+			return
+		}
+
+	}()
+
+	wg.Wait()
+	return errors.Join(qwErr, erpErr)
+}
+
+// 创建http Client
+func CreateHttpClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+func GetHao2AccessToken(ctx context.Context, client *http.Client) error {
+	body, _ := json.Marshal(map[string]string{"corp_id": Hao2CorpID, "app_id": Hao2AppID, "app_secret": Hao2AppSecret})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, Hao2BaseURL+"/api/home/get_token/", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Data struct {
+			AccessToken string `json:"access_token"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+	Hao2AccessToken = res.Data.AccessToken
+	return nil
+}
+
+func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
+	u := Hao2BaseURL + "/api/employees/" + Hao2EmpID + "/?access_token=" + url.QueryEscape(Hao2AccessToken)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Data struct {
+			Name         string `json:"name"`
+			EmpNo        string `json:"emp_no"`
+			Mobile       string `json:"mobile"`
+			DepartmentID string `json:"department_id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+	EmpName, EmpNum, EmpMobile, Hao2EmpDepID = res.Data.Name, res.Data.EmpNo, res.Data.Mobile, res.Data.DepartmentID
+	return nil
+}
+
+// 定义函数JudgeWhichOrgAndAssign
+func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
+	// 3.1 用株洲公司名查询它的“组织ID”，赋给CurDepID
+	// 调用哪个接口：查找组织
+	u1 := Hao2BaseURL + "/api/departments/search_dept/?access_token=" + url.QueryEscape(Hao2AccessToken) + "&keyword=" + url.QueryEscape(DepNameZhuzhou)
+	req1, _ := http.NewRequestWithContext(ctx, http.MethodGet, u1, nil)
+	resp1, err := client.Do(req1)
+	if err != nil {
+		return err
+	}
+	defer resp1.Body.Close()
+
+	var res struct {
+		Data struct {
+			Objects []struct {
+				ID string `json:"id"`
+			} `json:"objects"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp1.Body).Decode(&res); err != nil {
+		return err
+	}
+	if len(res.Data.Objects) == 0 {
+		return errors.New("未找到株洲公司组织ID")
+	}
+	CurDepID = res.Data.Objects[0].ID
+
+	// 3.2 用组织ID查
+	// 调用哪个接口：获取组织列表
+	u2 := Hao2BaseURL + "/api/departments/?access_token=" + url.QueryEscape(Hao2AccessToken) + "&id=" + url.QueryEscape(CurDepID)
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, u2, nil)
+	resp2, err := client.Do(req2)
+	if err != nil {
+		return err
+	}
+	defer resp2.Body.Close()
+
+	// 拿到整个response拍平为字符串
+	// 做字符串匹配，决定给ErpOrgCode赋哪个值
+	// ErpOrgCode = Hao2EmpDepID in resp ? ErpZhuzhouOrgCode : ErpChengduOrgCode
+	raw, err := io.ReadAll(resp2.Body)
+	if err != nil {
+		return err
+	}
+	ErpOrgCode = ErpChengduOrgCode
+	if strings.Contains(string(raw), Hao2EmpDepID) {
+		ErpOrgCode = ErpZhuzhouOrgCode
+	}
+	return nil
+}
+
+func GetQwAccessToken(ctx context.Context, client *http.Client) error {
+	// 构造并发送获取企微 AccessToken 请求
+	u := QwBaseURL + "/cgi-bin/gettoken?corpid=" + url.QueryEscape(QwCorpID) + "&corpsecret=" + url.QueryEscape(QwCorpSecret)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析响应并保存 QwAccessToken
+	var res struct {
+		Errcode     int    `json:"errcode"`
+		Errmsg      string `json:"errmsg"`
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+
+	if res.Errcode != 0 {
+		return errors.New(res.Errmsg)
+	}
+	QwAccessToken = res.AccessToken
+	return nil
+}
+
+func GetQwUserIDByMobile(ctx context.Context, client *http.Client) error {
+	// 构造并发送手机号换 userid 请求
+	u := QwBaseURL + "/cgi-bin/user/getuserid?access_token=" + url.QueryEscape(QwAccessToken)
+	body, _ := json.Marshal(map[string]string{"mobile": EmpMobile})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析响应中的 userid
+	var res struct {
+		Errcode int    `json:"errcode"`
+		Errmsg  string `json:"errmsg"`
+		UserID  string `json:"userid"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+
+	// 校验业务状态码并赋值 QwUserID
+	if res.Errcode != 0 {
+		return errors.New(res.Errmsg)
+	}
+	QwUserID = res.UserID
+	return nil
+}
+
+func DisableQwMember(ctx context.Context, client *http.Client) error {
+	// 构造并发送更新成员（禁用）请求
+	u := QwBaseURL + "/cgi-bin/user/update?access_token=" + url.QueryEscape(QwAccessToken)
+	body, _ := json.Marshal(map[string]string{"userid": QwUserID, "enable": "0"})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验企微返回结果
+	var res struct {
+		Errcode int    `json:"errcode"`
+		Errmsg  string `json:"errmsg"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+
+	if res.Errcode != 0 {
+		return errors.New(res.Errmsg)
+	}
+	return nil
+}
+
+func GetErpAuthorizeCode(ctx context.Context, client *http.Client) error {
+	// 构造并发送获取 ERP 授权码请求
+	u := ErpBaseURL + "/webapi/OAuth2/GetAuthorizeCode?clientid=" + url.QueryEscape(ErpClientID) + "&clientsecret=" + url.QueryEscape(ErpClientSecret)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析响应并保存 ErpCode
+	var res struct {
+		Data string `json:"Data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+	ErpCode = res.Data
+	return nil
+}
+
+func GetErpToken(ctx context.Context, client *http.Client) error {
+	// 构造并发送 ERP 登录获取 Token 请求
+	q := url.Values{"userCode": {ErpUserCode}, "entcode": {ErpEntcode}, "orgcode": {ErpOrgCode}, "code": {ErpCode}}
+	u := ErpBaseURL + "/webapi/OAuth2/Login?" + q.Encode()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析响应并保存 ErpToken
+	var res struct {
+		Data string `json:"Data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+	ErpToken = res.Data
+	return nil
+}
+
+func DisableErpUser(ctx context.Context, client *http.Client) error {
+	// 构造失效用户请求体（U9C 接口要求数组格式）
+	payload := []map[string]any{{
+		"Code":      EmpMobile,
+		"Effective": "",
+	}}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	// 发送修改用户 POST 请求
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/UserInfo/Modify", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	return checkErpCreateResult(resp.Body)
+}
+
+func CreateErpContact(ctx context.Context, client *http.Client) error {
+	// 拆分员工姓名（姓取首字，名取其余字符）
+	runes := []rune(EmpName)
+	var lastName, firstName string
+	if len(runes) > 0 {
+		lastName, firstName = string(runes[:1]), string(runes[1:])
+	}
+
+	// 构造联系对象请求体（U9C 接口要求数组格式）
+	payload := []map[string]any{{
+		"OtherID": Hao2EmpID, "Code": EmpNum, "ContactType": 0, "IsEmployeeContact": true, "Gender": 0,
+		"PersonName": map[string]string{"DisplayName": EmpName, "LastName": lastName, "FirstName": firstName},
+		"Mobils":     []map[string]string{{"MobilNum": EmpMobile}},
+	}}
+	body, _ := json.Marshal(payload)
+
+	// 发送创建联系对象 POST 请求
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/Contact/Create", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	return checkErpCreateResult(resp.Body)
+}
+
+func CreateErpUser(ctx context.Context, client *http.Client) error {
+	// 构造用户请求体（U9C 接口要求数组格式）
+	payload := []map[string]any{{
+		"Code": EmpMobile, "Name": EmpName, "DisplayName": EmpName,
+		"LoginLanguage": map[string]string{"Code": "zh-CN"},
+		"Contact":       map[string]string{"Code": EmpNum},
+		"Effective":     map[string]string{"IsEffective": "true", "EffectiveDate": time.Now().Format("2006.01.02")},
+	}}
+	body, _ := json.Marshal(payload)
+
+	// 发送创建用户 POST 请求
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/UserInfo/Create", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	return checkErpCreateResult(resp.Body)
+}
+
+func checkErpCreateResult(r io.Reader) error {
+	// 解析 U9C 公共响应与明细结果
+	var res struct {
+		ResCode   int    `json:"ResCode"`
+		Success   bool   `json:"Success"`
+		ResMsg    string `json:"ResMsg"`
+		Exception string `json:"Exception"`
+		Data      []struct {
+			IsSucess bool   `json:"IsSucess"`
+			ErrorMsg string `json:"ErrorMsg"`
+		} `json:"Data"`
+	}
+	if err := json.NewDecoder(r).Decode(&res); err != nil {
+		return err
+	}
+
+	// 校验接口级与数据级执行状态
+	if res.ResCode != 0 || !res.Success {
+		if msg := strings.TrimSpace(res.ResMsg + " " + res.Exception); msg != "" {
+			return errors.New(msg)
+		}
+		return errors.New("ERP 接口返回失败")
+	}
+	if len(res.Data) > 0 && !res.Data[0].IsSucess {
+		return errors.New(res.Data[0].ErrorMsg)
+	}
+	return nil
 }

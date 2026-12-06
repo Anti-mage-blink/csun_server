@@ -1,0 +1,135 @@
+// 【2号人事】
+// 获取access_token
+@2hao_corp_id = c211f04d-73f5-4a9f-a177-673978c9b893
+@2hao_app_id = d9f17108980a47d1b6bdc754b1919044
+@2hao_app_secret = c1da0426dcd341e4a17a324c0cf87d7c9f1eacee45e0492ba6b81d333df0e8e6
+@2hao_access_token = {{get2HaoAccessToken.response.body.$.data.access_token}}
+
+### 
+# @name get2HaoAccessToken
+POST https://openapi.2haohr.com/api/home/get_token/
+Content-Type: application/json
+
+{
+    "corp_id": "{{2hao_corp_id}}",
+    "app_id": "{{2hao_app_id}}",
+    "app_secret": "{{2hao_app_secret}}"
+}
+
+###
+// 员工信息
+@emp_name = 安贞桦测试姓名
+@emp_2hao_id = 事件带有
+@emp_num = {{get2HaoEmpInfo.response.body.$.data.emp_no}}
+@emp_mobile = {{get2HaoEmpInfo.response.body.$.data.mobile}}
+@2hao_init_dep_id = {{get2HaoEmpInfo.response.body.$.data.department_id}}
+
+### 获取员工信息
+# @name get2HaoEmpInfo
+GET https://openapi.2haohr.com/api/employees/{{emp_2hao_id}}/
+    ?access_token={{2hao_access_token}}
+
+###
+@dep_name_zhuzhou = 湖南世鑫新材料有限公司
+@dep_name_chengdu = 世鑫新材料（成都）有限公司
+@root_dep_id = {{get2HaoDepIdByKeyword.response.body.$.data.objects[0].id}}
+### 查找组织（株洲）
+# @name get2HaoDepIdByKeyword
+GET https://openapi.2haohr.com/api/departments/search_dept/
+    ?access_token={{2hao_access_token}}
+    &keyword={{dep_name_zhuzhou}}
+
+### 获取组织列表
+GET https://openapi.2haohr.com/api/departments/
+    ?access_token={{2hao_access_token}}
+    &id={{root_dep_id}}
+
+// 非此即彼无需成都
+
+// 两路并发-第一路【企业微信】
+@qw_corpid = ww1635876265140d51
+@qw_corpsecret = JVkh-ZhdIVhr9I41odP4qmNwHZbgh-waqLQuSbuxI5I
+@qw_access_token = {{getAccessToken.response.body.$.access_token}}
+
+### 企微-获取AccessToken
+# @name getAccessToken
+GET https://qyapi.weixin.qq.com/cgi-bin/gettoken
+    ?corpid={{qw_corpid}}
+    &corpsecret={{qw_corpsecret}}
+
+
+@qw_userid = {{getUserId.response.body.$.userid}}
+### 企微-手机号换userid
+# @name getUserId
+POST https://qyapi.weixin.qq.com/cgi-bin/user/getuserid
+    ?access_token={{qw_access_token}}
+Content-Type: application/json
+
+{
+    "mobile": "{{emp_mobile}}"
+}
+
+### 企微-更新成员
+# @name updateMember
+POST https://qyapi.weixin.qq.com/cgi-bin/user/update
+    ?access_token={{qw_access_token}}
+Content-Type: application/json
+
+{
+    "userid": "{{qw_userid}}",
+    "enable": "0"
+}
+
+// 两路并发-第二路【ERP】
+# 获取ERP_Token用
+@ERP_userCode = 15202987004
+@ERP_entcode = 301
+@ERP_orgcode = 取决于在哪个组织中
+@ERP_code = {{getAuthorizeCode.response.body.$.Data}}
+
+@ERP_token = {{getAccessToken.response.body.$.Data}}
+
+# 获取授权码用
+@ERP_clientid = APP1
+@ERP_clientsecret = 9164cea5b2c248f7b2379722ea03c1b9
+
+### 获取授权码
+# @name getAuthorizeCode
+GET http://111.22.74.80:9001/u9c/webapi/OAuth2/GetAuthorizeCode
+    ?clientid={{ERP_clientid}}
+    &clientsecret={{ERP_clientsecret}}
+
+
+### 获取Token
+# @name getAccessToken
+GET http://111.22.74.80:9001/u9c/webapi/OAuth2/Login
+    ?userCode={{ERP_userCode}}
+    &entcode={{ERP_entcode}}
+    &orgcode={{ERP_orgcode}}
+    &code={{ERP_code}}
+
+### 创建联系对象：
+// 字段：编码、名称、类型-员工、员工-勾选、联系对象-姓名
+POST http://111.22.74.80:9001/u9c/webapi/Contact/Create
+Content-Type: application/json
+token: {{ERP_token}}
+
+[
+    {
+        "OtherID": "{{emp_2hao_id}}",
+        "Code": "{{emp_num}}",
+        "Name": "{{emp_name}}",
+        "ContactType": 0,
+        "IsEmployeeContact": true,
+        "PersonName": {
+            "DisplayName": "{{emp_name}}",
+            "FirstName": "{{emp_name}}[1:4]",
+            "LastName": "{{emp_name}}[0]"
+        }
+        
+    }
+]
+
+
+// 【企业微信】
+
