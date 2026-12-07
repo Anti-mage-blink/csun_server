@@ -697,6 +697,7 @@ func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
 	// 构造人员信息请求体（对象格式）
 	today, posCode := time.Now().Format("2006.01.02"), ErpPositionPrefix+ErpWhichOrg
 	payload := map[string]any{
+		"ContactCode":     EmpNum,
 		"NationalityCode": ErpNationalityCode,
 		"CertificateType": ErpCertificateType,
 		"PersonID":        EmpMobile,
