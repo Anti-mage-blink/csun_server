@@ -228,7 +228,7 @@ func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackPara
 	return nil
 }
 
-// 离职和删除事件，调用同一个处理函数HandleEmpLeave
+// 离职事件，调用同一个处理函数HandleEmpLeave
 // 函数名：HandleEmpLeave
 // 传入参数：CallbackParams，其他看着办
 // 要求：每个http请求调用，都用Go经典的net/http
@@ -492,34 +492,6 @@ func GetQwUserIDByMobile(ctx context.Context, client *http.Client) error {
 	return nil
 }
 
-func DisableQwMember(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback] 进入 DisableQwMember, QwUserID=%s", QwUserID)
-	// 构造并发送更新成员（禁用）请求
-	u := QwBaseURL + "/cgi-bin/user/update?access_token=" + url.QueryEscape(QwAccessToken)
-	body, _ := json.Marshal(map[string]string{"userid": QwUserID, "enable": "0"})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	// 解析并校验企微返回结果
-	var res struct {
-		Errcode int    `json:"errcode"`
-		Errmsg  string `json:"errmsg"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return err
-	}
-
-	if res.Errcode != 0 {
-		return errors.New(res.Errmsg)
-	}
-	return nil
-}
-
 func GetErpAuthorizeCode(ctx context.Context, client *http.Client) error {
 	log.Printf("[HRSync Callback] 进入 GetErpAuthorizeCode")
 	// 构造并发送获取 ERP 授权码请求
@@ -563,35 +535,6 @@ func GetErpToken(ctx context.Context, client *http.Client) error {
 	}
 	ErpToken = res.Data
 	return nil
-}
-
-func DisableErpUser(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback] 进入 DisableErpUser, EmpMobile=%s", EmpMobile)
-	// 构造失效用户请求体（U9C 接口要求数组格式）
-	payload := []map[string]any{{
-		"Code":      EmpMobile,
-		"Effective": "",
-	}}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-
-	// 发送修改用户 POST 请求
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/UserInfo/Modify", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	// 解析并校验 U9C 返回结果
-	return checkErpCreateResult(resp.Body)
 }
 
 func CreateErpContact(ctx context.Context, client *http.Client) error {
@@ -671,10 +614,14 @@ func CreateOperator(ctx context.Context, client *http.Client) error {
 	// 构造业务员请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
 		"Org_Code": "", "Dept_Code": ErpOperatorDeptCode, "Code": EmpNum, "Name": EmpName,
-		"OperatorLine":          []map[string]int{{"OperatorType": ErpOperatorType, "OperateType": ErpOperateType}},
-		"Contact_Code":          EmpNum,
-		"Effective_IsEffective": true, "Effective_EffectiveDate": time.Now().Format("2006.01.02"),
-		"Effective_DisableDate": ErpDisableDate, "OtherID": Hao2EmpID,
+		"OperatorLine": []map[string]int{{
+			"OperatorType": ErpOperatorType,
+			"OperateType":  ErpOperateType}},
+		"Contact_Code":            EmpNum,
+		"Effective_IsEffective":   true,
+		"Effective_EffectiveDate": time.Now().Format("2006.01.02"),
+		"Effective_DisableDate":   ErpDisableDate,
+		"OtherID":                 Hao2EmpID,
 	}}
 	body, _ := json.Marshal(payload)
 
@@ -746,6 +693,68 @@ func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
 		return errors.New("ERP 接口返回失败")
 	}
 	return nil
+}
+
+func DisableQwMember(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 DisableQwMember, QwUserID=%s", QwUserID)
+	// 构造并发送更新成员（禁用）请求
+	u := QwBaseURL + "/cgi-bin/user/update?access_token=" + url.QueryEscape(QwAccessToken)
+	body, _ := json.Marshal(map[string]any{"userid": QwUserID, "enable": "0"})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验企微返回结果
+	var res struct {
+		Errcode int    `json:"errcode"`
+		Errmsg  string `json:"errmsg"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+
+	if res.Errcode != 0 {
+		return errors.New(res.Errmsg)
+	}
+	return nil
+}
+
+func DisableErpUser(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 DisableErpUser, EmpMobile=%s", EmpMobile)
+	// 构造失效用户请求体（U9C 接口要求数组格式）
+	payload := []map[string]any{{
+		"Code": EmpMobile,
+		"Name": EmpName,
+		"Effective": map[string]string{
+			"IsEffective":   "false",
+			"EffectiveDate": time.Now().Format("2006.01.02"),
+			"DisableDate":   ErpDisableDate,
+		},
+	}}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	// 发送修改用户 POST 请求
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/UserInfo/Modify", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	return checkErpCreateResult(resp.Body)
 }
 
 func checkErpCreateResult(r io.Reader) error {
