@@ -323,20 +323,25 @@ func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback] GetHao2EmpInfo 响应: status=%d, body=%s", resp.StatusCode, string(raw))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("获取2号人事员工信息失败: status=%d, body=%s", resp.StatusCode, string(raw))
 	}
 
 	var res struct {
-		Data struct {
+		Errcode int    `json:"errcode"`
+		Errmsg  string `json:"errmsg"`
+		Data    struct {
 			Name         string `json:"name"`
 			EmpNo        string `json:"emp_no"`
 			Mobile       string `json:"mobile"`
 			DepartmentID string `json:"department_id"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return fmt.Errorf("解析2号人事员工信息失败: %w, body=%s", err, string(raw))
+	}
+
+	if err := json.Unmarshal(raw, &res); err != nil {
 		return err
 	}
 	EmpName, EmpNum, EmpMobile, Hao2EmpDepID = res.Data.Name, res.Data.EmpNo, res.Data.Mobile, res.Data.DepartmentID
