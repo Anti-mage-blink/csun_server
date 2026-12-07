@@ -18,7 +18,7 @@ Content-Type: application/json
 
 ###
 // 员工信息
-@emp_name = 安贞桦测试4
+@emp_name = 安贞桦测试5
 @emp_2hao_id = {{get2HaoEmpByKeyword.response.body.$.data.objects[0].id}}
 @emp_num = {{get2HaoEmpInfo.response.body.$.data.emp_no}}
 @emp_mobile = {{get2HaoEmpInfo.response.body.$.data.mobile}}
@@ -36,15 +36,15 @@ GET https://openapi.2haohr.com/api/employees/search/
 GET https://openapi.2haohr.com/api/employees/{{emp_2hao_id}}/
     ?access_token={{2Hao_access_token}}
 
-###
-@dep_name_zhuzhou = 湖南世鑫新材料有限公司
-@dep_name_chengdu = 世鑫新材料（成都）有限公司
-@root_dep_id = {{get2HaoDepIdByKeyword.response.body.$.data.objects[0].id}}
-### 查找组织（株洲）
-# @name get2HaoDepIdByKeyword
-GET https://openapi.2haohr.com/api/departments/search_dept/
-    ?access_token={{2Hao_access_token}}
-    &keyword={{dep_name_zhuzhou}}
+# ### 用于判断哪个分公司，查找组织（株洲）
+# @dep_name_zhuzhou = 湖南世鑫新材料有限公司
+# @dep_name_chengdu = 世鑫新材料（成都）有限公司
+# @root_dep_id = {{get2HaoDepIdByKeyword.response.body.$.data.objects[0].id}}
+
+# # @name get2HaoDepIdByKeyword
+# GET https://openapi.2haohr.com/api/departments/search_dept/
+#     ?access_token={{2Hao_access_token}}
+#     &keyword={{dep_name_zhuzhou}}
 
 // 两路并发-第二路【ERP】
 ### 获取授权码
@@ -59,14 +59,12 @@ GET http://111.22.74.80:9001/u9c/webapi/OAuth2/GetAuthorizeCode
 ### 获取ERP_Token
 @ERP_userCode = 15202987004
 @ERP_entcode = 301
-@ERP_orgcode = 102
+@ERP_orgcode = 101
 // @ERP_orgcode = 取决于在哪个组织中
 @ERP_code = {{getAuthorizeCode.response.body.$.Data}}
-
 @ERP_token = {{getAccessToken.response.body.$.Data}}
-
-@which_org = Chengdu
-// Zhuzhou
+//@which_corp = Chengdu
+@which_corp =  Zhuzhou
 
 # @name getAccessToken
 GET http://111.22.74.80:9001/u9c/webapi/OAuth2/Login
@@ -91,9 +89,13 @@ token: {{ERP_token}}
         "PersonName": {
             "DisplayName": "{{emp_name}}",
         },
-        "Mobile": {
-            "MobileNum": "{{emp_mobile}}"
-        }
+        "Mobils": [
+            {
+                "MobilNum": "{{emp_mobile}}",
+                "Usage": 1,
+                "IsDefault": true
+            }
+        ]
     }
 ]
 
@@ -161,7 +163,6 @@ token: {{ERP_token}}
     "PersonID": "{{emp_mobile}}",
     "Name": "{{emp_name}}",
     "OccupationDate": "2026.10.01",
-    "MobilePhone": "{{emp_mobile}}",
     // 工作记录
     "EmployeeArchives": [
         {
@@ -170,14 +171,14 @@ token: {{ERP_token}}
             "EmployeeCode": "{{emp_num}}",
             "EntranceDate": "2026.10.01",
             "BusinessOrgCode": "{{ERP_orgcode}}",
-            "PositionCode": "DDGW_{{which_org}}"
+            "PositionCode": "DDGW_{{which_corp}}"
         }
     ],
     // 任职记录
     "EmployeeAssignments": [
         {
             "BusinessOrgCode": "{{ERP_orgcode}}",
-            "PositionCode": "DDGW_{{which_org}}",
+            "PositionCode": "DDGW_{{which_corp}}",
             "AssgnBeginDate": "2026.10.01",
         }
     ]

@@ -605,9 +605,19 @@ func CreateErpContact(ctx context.Context, client *http.Client) error {
 
 	// 构造联系对象请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"OtherID": Hao2EmpID, "Code": EmpNum, "ContactType": 0, "IsEmployeeContact": true, "Gender": 0,
-		"PersonName": map[string]string{"DisplayName": EmpName, "LastName": lastName, "FirstName": firstName},
-		"Mobils":     []map[string]string{{"MobilNum": EmpMobile}},
+		"OtherID":           Hao2EmpID,
+		"Code":              EmpNum,
+		"Name":              EmpName,
+		"ContactType":       0,
+		"IsEmployeeContact": true,
+		"PersonName": map[string]string{
+			"DisplayName": EmpName,
+			"LastName":    lastName,
+			"FirstName":   firstName},
+		"Mobils": []map[string]any{{
+			"MobilNum":  EmpMobile,
+			"Usage":     1,
+			"IsDefault": true}},
 	}}
 	body, _ := json.Marshal(payload)
 
@@ -632,7 +642,11 @@ func CreateErpUser(ctx context.Context, client *http.Client) error {
 		"Code": EmpMobile, "Name": EmpName, "DisplayName": EmpName,
 		"LoginLanguage": map[string]string{"Code": "zh-CN"},
 		"Contact":       map[string]string{"Code": EmpNum},
-		"Effective":     map[string]string{"IsEffective": "true", "EffectiveDate": time.Now().Format("2006.01.02")},
+		"IsAlive":       true,
+		"Effective": map[string]string{
+			"IsEffective":   "true",
+			"EffectiveDate": time.Now().Format("2006.01.02"),
+			"DisableDate":   ErpDisableDate},
 	}}
 	body, _ := json.Marshal(payload)
 
@@ -681,10 +695,22 @@ func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
 	// 构造人员信息请求体（对象格式）
 	today, posCode := time.Now().Format("2006.01.02"), ErpPositionPrefix+ErpWhichOrg
 	payload := map[string]any{
-		"NationalityCode": ErpNationalityCode, "CertificateType": ErpCertificateType,
-		"PersonID": EmpMobile, "Name": EmpName, "OccupationDate": today, "MobilePhone": EmpMobile,
-		"EmployeeArchives":    []map[string]any{{"WorkingOrgCode": ErpOrgCode, "PersonCategoryCode": ErpPersonCategoryCode, "EmployeeCode": EmpNum, "EntranceDate": today, "BusinessOrgCode": ErpOrgCode, "PositionCode": posCode}},
-		"EmployeeAssignments": []map[string]any{{"BusinessOrgCode": ErpOrgCode, "PositionCode": posCode, "AssgnBeginDate": today}},
+		"NationalityCode": ErpNationalityCode,
+		"CertificateType": ErpCertificateType,
+		"PersonID":        EmpMobile,
+		"Name":            EmpName,
+		"OccupationDate":  today,
+		"EmployeeArchives": []map[string]any{{
+			"WorkingOrgCode":     ErpOrgCode,
+			"PersonCategoryCode": ErpPersonCategoryCode,
+			"EmployeeCode":       EmpNum,
+			"EntranceDate":       today,
+			"BusinessOrgCode":    ErpOrgCode,
+			"PositionCode":       posCode}},
+		"EmployeeAssignments": []map[string]any{{
+			"BusinessOrgCode": ErpOrgCode,
+			"PositionCode":    posCode,
+			"AssgnBeginDate":  today}},
 	}
 	body, _ := json.Marshal(payload)
 
