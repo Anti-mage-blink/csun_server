@@ -111,7 +111,7 @@ const (
 	Hao2AppID     = "d9f17108980a47d1b6bdc754b1919044"
 	Hao2AppSecret = "c1da0426dcd341e4a17a324c0cf87d7c9f1eacee45e0492ba6b81d333df0e8e6"
 
-	// 去各位续保
+	// 企业微信
 	QwBaseURL    = "https://qyapi.weixin.qq.com"
 	QwCorpID     = "ww1635876265140d51"
 	QwCorpSecret = "JVkh-ZhdIVhr9I41odP4qmNwHZbgh-waqLQuSbuxI5I"
@@ -124,6 +124,18 @@ const (
 
 	ErpClientID     = "APP1"
 	ErpClientSecret = "9164cea5b2c248f7b2379722ea03c1b9"
+
+	// 常量字段
+	ErpZhuzhouWhichOrg    = "Zhuzhou"
+	ErpChengduWhichOrg    = "Chengdu"
+	ErpOperatorDeptCode   = "DFP"
+	ErpOperatorType       = 13
+	ErpOperateType        = 0
+	ErpDisableDate        = "9999.12.31"
+	ErpNationalityCode    = "142"
+	ErpCertificateType    = 0
+	ErpPersonCategoryCode = "04"
+	ErpPositionPrefix     = "DDGW_"
 )
 
 var (
@@ -148,8 +160,9 @@ var (
 	DepNameChengdu = "世鑫新材料（成都）有限公司"
 	CurDepID       string
 
-	// 动态确定的访问码
-	ErpOrgCode string
+	// 动态确定的访问码与组织标识
+	ErpOrgCode  string
+	ErpWhichOrg string
 )
 
 // HandleEmpAdd
@@ -198,7 +211,21 @@ func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackPara
 	}
 
 	// 5.4 创建用户 CreateErpUser
-	return CreateErpUser(ctx, client)
+	if err := CreateErpUser(ctx, client); err != nil {
+		return err
+	}
+
+	// 5.5 创建业务员 CreateOperator
+	if err := CreateOperator(ctx, client); err != nil {
+		return err
+	}
+
+	// 5.6 创建人员信息 CreatePersonInfoDoc
+	if err := CreatePersonInfoDoc(ctx, client); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // 离职和删除事件，调用同一个处理函数HandleEmpLeaveOrDelete
@@ -270,7 +297,7 @@ func (s *callbackService) HandleEmpLeaveOrDelete(ctx context.Context, params *Ca
 			return
 		}
 
-		// 5.3 失效联系对象CreateErpContact
+		// 5.3 失效联系对象DisableErpContact
 		if erpErr = DisableErpUser(ctx, client); erpErr != nil {
 			return
 		}
@@ -399,9 +426,9 @@ func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
 	if err != nil {
 		return err
 	}
-	ErpOrgCode = ErpChengduOrgCode
+	ErpOrgCode, ErpWhichOrg = ErpChengduOrgCode, ErpChengduWhichOrg
 	if strings.Contains(string(raw), Hao2EmpDepID) {
-		ErpOrgCode = ErpZhuzhouOrgCode
+		ErpOrgCode, ErpWhichOrg = ErpZhuzhouOrgCode, ErpZhuzhouWhichOrg
 	}
 	return nil
 }
@@ -621,6 +648,75 @@ func CreateErpUser(ctx context.Context, client *http.Client) error {
 
 	// 解析并校验 U9C 返回结果
 	return checkErpCreateResult(resp.Body)
+}
+
+func CreateOperator(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 CreateOperator, EmpNum=%s, EmpName=%s", EmpNum, EmpName)
+	// 构造业务员请求体（U9C 接口要求数组格式）
+	payload := []map[string]any{{
+		"Org_Code": "", "Dept_Code": ErpOperatorDeptCode, "Code": EmpNum, "Name": EmpName,
+		"OperatorLine":          []map[string]int{{"OperatorType": ErpOperatorType, "OperateType": ErpOperateType}},
+		"Contact_Code":          EmpNum,
+		"Effective_IsEffective": true, "Effective_EffectiveDate": time.Now().Format("2006.01.02"),
+		"Effective_DisableDate": ErpDisableDate, "OtherID": Hao2EmpID,
+	}}
+	body, _ := json.Marshal(payload)
+
+	// 发送创建业务员 POST 请求
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/Operator/Create", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	return checkErpCreateResult(resp.Body)
+}
+
+func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback] 进入 CreatePersonInfoDoc, EmpNum=%s, EmpName=%s", EmpNum, EmpName)
+	// 构造人员信息请求体（对象格式）
+	today, posCode := time.Now().Format("2006.01.02"), ErpPositionPrefix+ErpWhichOrg
+	payload := map[string]any{
+		"NationalityCode": ErpNationalityCode, "CertificateType": ErpCertificateType,
+		"PersonID": EmpMobile, "Name": EmpName, "OccupationDate": today, "MobilePhone": EmpMobile,
+		"EmployeeArchives":    []map[string]any{{"WorkingOrgCode": ErpOrgCode, "PersonCategoryCode": ErpPersonCategoryCode, "EmployeeCode": EmpNum, "EntranceDate": today, "BusinessOrgCode": ErpOrgCode, "PositionCode": posCode}},
+		"EmployeeAssignments": []map[string]any{{"BusinessOrgCode": ErpOrgCode, "PositionCode": posCode, "AssgnBeginDate": today}},
+	}
+	body, _ := json.Marshal(payload)
+
+	// 发送创建人员信息 POST 请求
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/PersonInfoDoc/CreatePersonInfo", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析 U9C 返回结果
+	var res struct {
+		ResCode   int    `json:"ResCode"`
+		Success   bool   `json:"Success"`
+		ResMsg    string `json:"ResMsg"`
+		Exception string `json:"Exception"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return err
+	}
+
+	// 校验接口执行状态
+	if res.ResCode != 0 || !res.Success {
+		if msg := strings.TrimSpace(res.ResMsg + " " + res.Exception); msg != "" {
+			return errors.New(msg)
+		}
+		return errors.New("ERP 接口返回失败")
+	}
+	return nil
 }
 
 func checkErpCreateResult(r io.Reader) error {
