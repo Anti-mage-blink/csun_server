@@ -609,6 +609,8 @@ func CreateErpContact(ctx context.Context, client *http.Client) error {
 		"Code":              EmpNum,
 		"Name":              EmpName,
 		"ContactType":       0,
+		"IsEmailNotify":     true,
+		"IsMessageNotify":   true,
 		"IsEmployeeContact": true,
 		"PersonName": map[string]string{
 			"DisplayName": EmpName,
@@ -746,7 +748,6 @@ func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
 }
 
 func checkErpCreateResult(r io.Reader) error {
-	log.Printf("[HRSync Callback] 进入 checkErpCreateResult")
 	// 解析 U9C 公共响应与明细结果
 	var res struct {
 		ResCode   int    `json:"ResCode"`
