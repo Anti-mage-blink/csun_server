@@ -88,8 +88,8 @@ func (s *callbackService) HandleCallback(ctx context.Context, params *CallbackPa
 			return nil, err
 		}
 		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
-	case EventKeyEmployeeLeave, EventKeyEmployeeDelete:
-		if err := s.HandleEmpLeaveOrDelete(ctx, params); err != nil {
+	case EventKeyEmployeeLeave:
+		if err := s.HandleEmpLeave(ctx, params); err != nil {
 			return nil, err
 		}
 		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
@@ -228,12 +228,12 @@ func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackPara
 	return nil
 }
 
-// 离职和删除事件，调用同一个处理函数HandleEmpLeaveOrDelete
-// 函数名：HandleEmpLeaveOrDelete
+// 离职和删除事件，调用同一个处理函数HandleEmpLeave
+// 函数名：HandleEmpLeave
 // 传入参数：CallbackParams，其他看着办
 // 要求：每个http请求调用，都用Go经典的net/http
-func (s *callbackService) HandleEmpLeaveOrDelete(ctx context.Context, params *CallbackParams) error {
-	log.Printf("[HRSync Callback] 进入 HandleEmpLeaveOrDelete")
+func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackParams) error {
+	log.Printf("[HRSync Callback] 进入 HandleEmpLeave")
 	// 处理过程
 	// 0. 拿出CallbackParams中Data字段列表中的员工id（假设只有1个），赋给Hao2EmpID
 	var empIDs []string
