@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -317,6 +318,16 @@ func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
 		return err
 	}
 	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback] GetHao2EmpInfo 响应: status=%d, body=%s", resp.StatusCode, string(raw))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("获取2号人事员工信息失败: status=%d, body=%s", resp.StatusCode, string(raw))
+	}
+
 	var res struct {
 		Data struct {
 			Name         string `json:"name"`
@@ -329,12 +340,18 @@ func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
 		return err
 	}
 	EmpName, EmpNum, EmpMobile, Hao2EmpDepID = res.Data.Name, res.Data.EmpNo, res.Data.Mobile, res.Data.DepartmentID
+	if EmpMobile == "" || Hao2EmpDepID == "" {
+		return fmt.Errorf("2号人事员工关键信息为空: mobile=%q, department_id=%q, body=%s", EmpMobile, Hao2EmpDepID, string(raw))
+	}
 	return nil
 }
 
 // 定义函数JudgeWhichOrgAndAssign
 func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
 	log.Printf("[HRSync Callback] 进入 JudgeWhichOrgAndAssign, Hao2EmpDepID=%s", Hao2EmpDepID)
+	if Hao2EmpDepID == "" {
+		return errors.New("员工部门ID为空，无法判断所属分公司")
+	}
 	// 3.1 用株洲公司名查询它的“组织ID”，赋给CurDepID
 	// 调用哪个接口：查找组织
 	u1 := Hao2BaseURL + "/api/departments/search_dept/?access_token=" + url.QueryEscape(Hao2AccessToken) + "&keyword=" + url.QueryEscape(DepNameZhuzhou)
