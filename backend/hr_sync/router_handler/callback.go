@@ -47,9 +47,9 @@ func (h *CallbackHandler) Callback(c *gin.Context) {
 	})
 	if err != nil {
 		log.Printf("[HRSync Callback] 业务处理失败: key=%s, err=%v", req.Key, err)
-		c.JSON(http.StatusInternalServerError, service_repository.CallbackResult{
-			ResultCode: service_repository.ResultCodeFail,
-			ResultMsg:  err.Error(),
+		c.JSON(http.StatusOK, service_repository.CallbackResult{
+			ResultCode: service_repository.ResultCodeSuccess,
+			ResultMsg:  service_repository.ResultMsgOK,
 		})
 		return
 	}
