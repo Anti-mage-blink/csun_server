@@ -305,7 +305,11 @@ func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackPa
 	}()
 
 	wg.Wait()
-	return errors.Join(qwErr, erpErr)
+	if err := errors.Join(qwErr, erpErr); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // 创建http Client
@@ -578,7 +582,11 @@ func CreateErpContact(ctx context.Context, client *http.Client) error {
 	defer resp.Body.Close()
 
 	// 解析并校验 U9C 返回结果
-	return checkErpCreateResult(resp.Body)
+	if err := checkErpCreateResult(resp.Body); err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback : CreateErpContact] 创建%s的ERP联系对象成功", EmpName)
+	return nil
 }
 
 func CreateErpUser(ctx context.Context, client *http.Client) error {
@@ -607,7 +615,11 @@ func CreateErpUser(ctx context.Context, client *http.Client) error {
 	defer resp.Body.Close()
 
 	// 解析并校验 U9C 返回结果
-	return checkErpCreateResult(resp.Body)
+	if err := checkErpCreateResult(resp.Body); err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback : CreateErpUser] 创建%s的ERP用户成功", EmpName)
+	return nil
 }
 
 func CreateOperator(ctx context.Context, client *http.Client) error {
@@ -637,7 +649,11 @@ func CreateOperator(ctx context.Context, client *http.Client) error {
 	defer resp.Body.Close()
 
 	// 解析并校验 U9C 返回结果
-	return checkErpCreateResult(resp.Body)
+	if err := checkErpCreateResult(resp.Body); err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback : CreateOperator] 创建%s的ERP业务员成功", EmpName)
+	return nil
 }
 
 func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
@@ -693,6 +709,7 @@ func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
 		}
 		return errors.New("ERP 接口返回失败")
 	}
+	log.Printf("[HRSync Callback : CreatePersonInfoDoc] 创建%s的ERP人员信息成功", EmpName)
 	return nil
 }
 
@@ -721,6 +738,7 @@ func DisableQwMember(ctx context.Context, client *http.Client) error {
 	if res.Errcode != 0 {
 		return errors.New(res.Errmsg)
 	}
+	log.Printf("[HRSync Callback : DisableQwMember] 禁用%s的企微成员成功", EmpName)
 	return nil
 }
 
@@ -755,7 +773,11 @@ func DisableErpUser(ctx context.Context, client *http.Client) error {
 	defer resp.Body.Close()
 
 	// 解析并校验 U9C 返回结果
-	return checkErpCreateResult(resp.Body)
+	if err := checkErpCreateResult(resp.Body); err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback : DisableErpUser] 失效%s的ERP用户成功", EmpName)
+	return nil
 }
 
 func checkErpCreateResult(r io.Reader) error {
