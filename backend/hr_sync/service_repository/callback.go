@@ -83,15 +83,33 @@ func (s *callbackService) HandleCallback(ctx context.Context, params *CallbackPa
 		}, nil
 	case EventKeyEmployeeAdd:
 		log.Printf("[HRSync Callback : HandleCallback] 收到回调事件: key=%s, data=%s", params.Key, string(params.Data))
-		if err := s.HandleEmpAdd(ctx, params); err != nil {
-			return nil, err
-		}
+		asyncCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		go func() {
+			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[HRSync Callback : HandleCallback] 异步处理员工离职 panic: panic=%v", r)
+				}
+			}()
+			if err := s.HandleEmpAdd(asyncCtx, params); err != nil {
+				log.Printf("[HRSync Callback : HandleCallback] 异步处理员工离职失败: err=%v", err)
+			}
+		}()
 		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
 	case EventKeyEmployeeLeave:
 		log.Printf("[HRSync Callback : HandleCallback] 收到回调事件: key=%s, data=%s", params.Key, string(params.Data))
-		if err := s.HandleEmpLeave(ctx, params); err != nil {
-			return nil, err
-		}
+		asyncCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		go func() {
+			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[HRSync Callback : HandleCallback] 异步处理员工离职 panic: panic=%v", r)
+				}
+			}()
+			if err := s.HandleEmpLeave(asyncCtx, params); err != nil {
+				log.Printf("[HRSync Callback : HandleCallback] 异步处理员工离职失败: err=%v", err)
+			}
+		}()
 		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
 	default:
 		return &CallbackResult{
@@ -124,6 +142,8 @@ const (
 	ErpClientSecret = "9164cea5b2c248f7b2379722ea03c1b9"
 
 	// 常量字段
+	DepNameZhuzhou        = "湖南世鑫新材料有限公司"
+	DepNameChengdu        = "世鑫新材料（成都）有限公司"
 	ErpZhuzhouWhichOrg    = "Zhuzhou"
 	ErpChengduWhichOrg    = "Chengdu"
 	ErpOperatorDeptCode   = "DFP"
@@ -137,58 +157,73 @@ const (
 	ErpPositionPrefix     = "DDGW_"
 )
 
-var (
+type BatchContext struct {
+	http_client *http.Client
 	// access_token类
 	Hao2AccessToken string
 	QwAccessToken   string
-	ErpCode         string
-	ErpToken        string
+}
 
-	// 员工系统信息
+type EmpContext struct {
+	// 系统中
+	// 2号人事
 	Hao2EmpID    string
 	Hao2EmpDepID string
-	QwUserID     string
+	CurOrgID     string
+	// 企业微信
+	QwUserID string
+	// ERP
+	ErpCode     string
+	ErpToken    string
+	ErpOrgCode  string
+	ErpWhichOrg string
 
-	// 员工个人信息
+	// 个人绝对信息
 	EmpName   string
 	EmpNum    string
 	EmpMobile string
-
-	// 公司信息
-	DepNameZhuzhou = "湖南世鑫新材料有限公司"
-	DepNameChengdu = "世鑫新材料（成都）有限公司"
-	CurDepID       string
-
-	// 动态确定的访问码与组织标识
-	ErpOrgCode  string
-	ErpWhichOrg string
-)
+}
 
 // 业务背景：
 // 员工新增：有可能一次新增多个
 // 员工离职：每次只会操作一个员工离职
 func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackParams) error {
 	log.Printf("[HRSync Callback : HandleEmpAdd] 进入 HandleEmpAdd")
-	// 0. 拿出员工id并赋给Hao2EmpID
+	// 0. 拿出员工id列表
 	var empIDs []string
 	if err := json.Unmarshal(params.Data, &empIDs); err != nil || len(empIDs) == 0 {
 		return errors.New("回调数据中员工id为空")
 	}
-	Hao2EmpID = empIDs[0]
 
-	client := CreateHttpClient()
-	// 1. 获取2号人事access_token
-	if err := GetHao2AccessToken(ctx, client); err != nil {
+	// 1. 构造批次上下文，并获取批次共用的 access_token
+	BatchCtx := &BatchContext{
+		http_client: CreateHttpClient(),
+	}
+	if err := GetHao2AccessToken(ctx, BatchCtx, nil); err != nil {
 		return err
 	}
 
+	// 2. 遍历员工id列表，串行逐个处理
+	var errs []error
+	for _, empID := range empIDs {
+		EmpCtx := &EmpContext{Hao2EmpID: empID}
+		if err := s.handleSingleEmpAdd(ctx, BatchCtx, EmpCtx); err != nil {
+			log.Printf("[HRSync Callback : HandleEmpAdd] 处理员工失败: empID=%s, err=%v", empID, err)
+			errs = append(errs, fmt.Errorf("员工 %s 新增处理失败: %w", empID, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func (s *callbackService) handleSingleEmpAdd(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
 	// 2. 用员工id，查询多项个人信息
-	if err := GetHao2EmpInfo(ctx, client); err != nil {
+	if err := GetHao2EmpInfo(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
 	// 3. 判断员工在哪个分公司、给ErpOrgCode赋值
-	if err := JudgeWhichOrgAndAssign(ctx, client); err != nil {
+	if err := JudgeWhichOrgAndAssign(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
@@ -197,32 +232,32 @@ func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackPara
 	// 5. “ERP”
 
 	// 5.1 获取授权码
-	if err := GetErpAuthorizeCode(ctx, client); err != nil {
+	if err := GetErpAuthorizeCode(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
 	// 5.2 获取Token
-	if err := GetErpToken(ctx, client); err != nil {
+	if err := GetErpToken(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
 	// 5.3 创建联系对象 CreateErpContact
-	if err := CreateErpContact(ctx, client); err != nil {
+	if err := CreateErpContact(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
 	// 5.4 创建用户 CreateErpUser
-	if err := CreateErpUser(ctx, client); err != nil {
+	if err := CreateErpUser(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
 	// 5.5 创建业务员 CreateOperator
-	if err := CreateOperator(ctx, client); err != nil {
+	if err := CreateOperator(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
 	// 5.6 创建人员信息 CreatePersonInfoDoc
-	if err := CreatePersonInfoDoc(ctx, client); err != nil {
+	if err := CreatePersonInfoDoc(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
@@ -231,29 +266,46 @@ func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackPara
 
 func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackParams) error {
 	log.Printf("[HRSync Callback : HandleEmpLeave] 进入 HandleEmpLeave")
-	// 处理过程
-	// 0. 拿出CallbackParams中Data字段列表中的员工id（假设只有1个），赋给Hao2EmpID
+	// 0. 拿出CallbackParams中Data字段列表中的员工id列表
 	var empIDs []string
 	if err := json.Unmarshal(params.Data, &empIDs); err != nil || len(empIDs) == 0 {
 		return errors.New("回调数据中员工id为空")
 	}
-	Hao2EmpID = empIDs[0]
 
-	client := CreateHttpClient()
-	// 1. 获取2号人事access_token
-	if err := GetHao2AccessToken(ctx, client); err != nil {
+	// 1. 构造批次上下文，并获取批次共用的 access_token
+	BatchCtx := &BatchContext{
+		http_client: CreateHttpClient(),
+	}
+	if err := GetHao2AccessToken(ctx, BatchCtx, nil); err != nil {
+		return err
+	}
+	if err := GetQwAccessToken(ctx, BatchCtx, nil); err != nil {
 		return err
 	}
 
+	// 2. 遍历员工id列表，串行逐个处理
+	var errs []error
+	for _, empID := range empIDs {
+		EmpCtx := &EmpContext{Hao2EmpID: empID}
+		if err := s.handleSingleEmpLeave(ctx, BatchCtx, EmpCtx); err != nil {
+			log.Printf("[HRSync Callback : HandleEmpLeave] 处理员工失败: empID=%s, err=%v", empID, err)
+			errs = append(errs, fmt.Errorf("员工 %s 离职处理失败: %w", empID, err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func (s *callbackService) handleSingleEmpLeave(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
 	// 2. 用员工id，查询多项个人信息
 	// 调用哪个接口：获取员工信息
 	// 拿到姓名、工号、手机号，分别定义并赋给.http同名变量
-	if err := GetHao2EmpInfo(ctx, client); err != nil {
+	if err := GetHao2EmpInfo(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
 	// 3. 判断员工在哪个分公司、完成ErpOrgCode的赋值——封装为一个函数
-	if err := JudgeWhichOrgAndAssign(ctx, client); err != nil {
+	if err := JudgeWhichOrgAndAssign(ctx, BatchCtx, EmpCtx); err != nil {
 		return err
 	}
 
@@ -265,18 +317,13 @@ func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackPa
 	go func() {
 		defer wg.Done()
 
-		// 4.1 获取AccessToken
-		if qwErr = GetQwAccessToken(ctx, client); qwErr != nil {
-			return
-		}
-
 		// 4.2 手机号换userid
-		if qwErr = GetQwUserIDByMobile(ctx, client); qwErr != nil {
+		if qwErr = GetQwUserIDByMobile(ctx, BatchCtx, EmpCtx); qwErr != nil {
 			return
 		}
 
 		// 4.3 更新成员（禁用）
-		qwErr = DisableQwMember(ctx, client)
+		qwErr = DisableQwMember(ctx, BatchCtx, EmpCtx)
 	}()
 
 	// 5. 两路并发的第二路“ERP”
@@ -285,12 +332,12 @@ func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackPa
 		defer wg.Done()
 
 		// 5.1 获取授权码
-		if erpErr = GetErpAuthorizeCode(ctx, client); erpErr != nil {
+		if erpErr = GetErpAuthorizeCode(ctx, BatchCtx, EmpCtx); erpErr != nil {
 			return
 		}
 
 		// 5.2 获取Token：
-		if erpErr = GetErpToken(ctx, client); erpErr != nil {
+		if erpErr = GetErpToken(ctx, BatchCtx, EmpCtx); erpErr != nil {
 			return
 		}
 
@@ -300,19 +347,19 @@ func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackPa
 		// 联系对象：被人员信息引用
 
 		// 删除业务员：成功则跳过失效业务员，失败则记录错误并执行失效业务员
-		if err := DeleteOperator(ctx, client); err != nil {
+		if err := DeleteOperator(ctx, BatchCtx, EmpCtx); err != nil {
 			erpErr = errors.Join(erpErr, err)
 			// 失效业务员
-			if err := DisableOperator(ctx, client); err != nil {
+			if err := DisableOperator(ctx, BatchCtx, EmpCtx); err != nil {
 				erpErr = errors.Join(erpErr, err)
 			}
 		}
 
 		// 删除用户：成功则跳过失效用户，失败则记录错误并执行失效用户
-		if err := DeleteErpUser(ctx, client); err != nil {
+		if err := DeleteErpUser(ctx, BatchCtx, EmpCtx); err != nil {
 			erpErr = errors.Join(erpErr, err)
 			// 失效用户
-			if err := DisableErpUser(ctx, client); err != nil {
+			if err := DisableErpUser(ctx, BatchCtx, EmpCtx); err != nil {
 				erpErr = errors.Join(erpErr, err)
 			}
 		}
@@ -329,15 +376,15 @@ func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackPa
 // 创建http Client
 func CreateHttpClient() *http.Client {
 	log.Printf("[HRSync Callback : CreateHttpClient] 进入 CreateHttpClient")
-	return &http.Client{Timeout: 10 * time.Second}
+	return &http.Client{Timeout: 10 * time.Minute}
 }
 
-func GetHao2AccessToken(ctx context.Context, client *http.Client) error {
+func GetHao2AccessToken(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
 	log.Printf("[HRSync Callback : GetHao2AccessToken] 进入 GetHao2AccessToken")
 	body, _ := json.Marshal(map[string]string{"corp_id": Hao2CorpID, "app_id": Hao2AppID, "app_secret": Hao2AppSecret})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, Hao2BaseURL+"/api/home/get_token/", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -350,15 +397,15 @@ func GetHao2AccessToken(ctx context.Context, client *http.Client) error {
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return err
 	}
-	Hao2AccessToken = res.Data.AccessToken
+	BatchCtx.Hao2AccessToken = res.Data.AccessToken
 	return nil
 }
 
-func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : GetHao2EmpInfo] 进入 GetHao2EmpInfo, Hao2EmpID=%s", Hao2EmpID)
-	u := Hao2BaseURL + "/api/employees/" + Hao2EmpID + "/?access_token=" + url.QueryEscape(Hao2AccessToken)
+func GetHao2EmpInfo(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : GetHao2EmpInfo] 进入 GetHao2EmpInfo, Hao2EmpID=%s", EmpCtx.Hao2EmpID)
+	u := Hao2BaseURL + "/api/employees/" + EmpCtx.Hao2EmpID + "/?access_token=" + url.QueryEscape(BatchCtx.Hao2AccessToken)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -389,25 +436,25 @@ func GetHao2EmpInfo(ctx context.Context, client *http.Client) error {
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return err
 	}
-	EmpName, EmpNum, EmpMobile, Hao2EmpDepID = res.Data.Name, res.Data.EmpNo, res.Data.Mobile, res.Data.DepartmentID
-	log.Printf("[HRSync Callback : GetHao2EmpInfo] 获取2号人事员工信息成功: EmpName=%s, EmpNum=%s, EmpMobile=%s, Hao2EmpDepID=%s", EmpName, EmpNum, EmpMobile, Hao2EmpDepID)
-	if EmpMobile == "" || Hao2EmpDepID == "" {
-		return fmt.Errorf("2号人事员工关键信息为空: mobile=%q, department_id=%q, body=%s", EmpMobile, Hao2EmpDepID, string(raw))
+	EmpCtx.EmpName, EmpCtx.EmpNum, EmpCtx.EmpMobile, EmpCtx.Hao2EmpDepID = res.Data.Name, res.Data.EmpNo, res.Data.Mobile, res.Data.DepartmentID
+	log.Printf("[HRSync Callback : GetHao2EmpInfo] 获取2号人事员工信息成功: EmpName=%s, EmpNum=%s, EmpMobile=%s, Hao2EmpDepID=%s", EmpCtx.EmpName, EmpCtx.EmpNum, EmpCtx.EmpMobile, EmpCtx.Hao2EmpDepID)
+	if EmpCtx.EmpMobile == "" || EmpCtx.Hao2EmpDepID == "" {
+		return fmt.Errorf("2号人事员工关键信息为空: mobile=%q, department_id=%q, body=%s", EmpCtx.EmpMobile, EmpCtx.Hao2EmpDepID, string(raw))
 	}
 	return nil
 }
 
 // 定义函数JudgeWhichOrgAndAssign
-func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : JudgeWhichOrgAndAssign] 进入 JudgeWhichOrgAndAssign, Hao2EmpDepID=%s", Hao2EmpDepID)
-	if Hao2EmpDepID == "" {
+func JudgeWhichOrgAndAssign(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : JudgeWhichOrgAndAssign] 进入 JudgeWhichOrgAndAssign, Hao2EmpDepID=%s", EmpCtx.Hao2EmpDepID)
+	if EmpCtx.Hao2EmpDepID == "" {
 		return errors.New("员工部门ID为空，无法判断所属分公司")
 	}
-	// 3.1 用株洲公司名查询它的“组织ID”，赋给CurDepID
+	// 3.1 用株洲公司名查询它的“组织ID”，赋给CurOrgID
 	// 调用哪个接口：查找组织
-	u1 := Hao2BaseURL + "/api/departments/search_dept/?access_token=" + url.QueryEscape(Hao2AccessToken) + "&keyword=" + url.QueryEscape(DepNameZhuzhou)
+	u1 := Hao2BaseURL + "/api/departments/search_dept/?access_token=" + url.QueryEscape(BatchCtx.Hao2AccessToken) + "&keyword=" + url.QueryEscape(DepNameZhuzhou)
 	req1, _ := http.NewRequestWithContext(ctx, http.MethodGet, u1, nil)
-	resp1, err := client.Do(req1)
+	resp1, err := BatchCtx.http_client.Do(req1)
 	if err != nil {
 		return err
 	}
@@ -426,13 +473,13 @@ func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
 	if len(res.Data.Objects) == 0 {
 		return errors.New("未找到株洲公司组织ID")
 	}
-	CurDepID = res.Data.Objects[0].ID
+	EmpCtx.CurOrgID = res.Data.Objects[0].ID
 
 	// 3.2 用组织ID查
 	// 调用哪个接口：获取组织列表
-	u2 := Hao2BaseURL + "/api/departments/?access_token=" + url.QueryEscape(Hao2AccessToken) + "&id=" + url.QueryEscape(CurDepID)
+	u2 := Hao2BaseURL + "/api/departments/?access_token=" + url.QueryEscape(BatchCtx.Hao2AccessToken) + "&id=" + url.QueryEscape(EmpCtx.CurOrgID)
 	req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, u2, nil)
-	resp2, err := client.Do(req2)
+	resp2, err := BatchCtx.http_client.Do(req2)
 	if err != nil {
 		return err
 	}
@@ -445,19 +492,19 @@ func JudgeWhichOrgAndAssign(ctx context.Context, client *http.Client) error {
 	if err != nil {
 		return err
 	}
-	ErpOrgCode, ErpWhichOrg = ErpChengduOrgCode, ErpChengduWhichOrg
-	if strings.Contains(string(raw), Hao2EmpDepID) {
-		ErpOrgCode, ErpWhichOrg = ErpZhuzhouOrgCode, ErpZhuzhouWhichOrg
+	EmpCtx.ErpOrgCode, EmpCtx.ErpWhichOrg = ErpChengduOrgCode, ErpChengduWhichOrg
+	if strings.Contains(string(raw), EmpCtx.Hao2EmpDepID) {
+		EmpCtx.ErpOrgCode, EmpCtx.ErpWhichOrg = ErpZhuzhouOrgCode, ErpZhuzhouWhichOrg
 	}
 	return nil
 }
 
-func GetQwAccessToken(ctx context.Context, client *http.Client) error {
+func GetQwAccessToken(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
 	log.Printf("[HRSync Callback : GetQwAccessToken] 进入 GetQwAccessToken")
 	// 构造并发送获取企微 AccessToken 请求
 	u := QwBaseURL + "/cgi-bin/gettoken?corpid=" + url.QueryEscape(QwCorpID) + "&corpsecret=" + url.QueryEscape(QwCorpSecret)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -476,18 +523,18 @@ func GetQwAccessToken(ctx context.Context, client *http.Client) error {
 	if res.Errcode != 0 {
 		return errors.New(res.Errmsg)
 	}
-	QwAccessToken = res.AccessToken
+	BatchCtx.QwAccessToken = res.AccessToken
 	return nil
 }
 
-func GetQwUserIDByMobile(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : GetQwUserIDByMobile] 进入 GetQwUserIDByMobile, EmpMobile=%s", EmpMobile)
+func GetQwUserIDByMobile(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : GetQwUserIDByMobile] 进入 GetQwUserIDByMobile, EmpMobile=%s", EmpCtx.EmpMobile)
 	// 构造并发送手机号换 userid 请求
-	u := QwBaseURL + "/cgi-bin/user/getuserid?access_token=" + url.QueryEscape(QwAccessToken)
-	body, _ := json.Marshal(map[string]string{"mobile": EmpMobile})
+	u := QwBaseURL + "/cgi-bin/user/getuserid?access_token=" + url.QueryEscape(BatchCtx.QwAccessToken)
+	body, _ := json.Marshal(map[string]string{"mobile": EmpCtx.EmpMobile})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -507,16 +554,16 @@ func GetQwUserIDByMobile(ctx context.Context, client *http.Client) error {
 	if res.Errcode != 0 {
 		return errors.New(res.Errmsg)
 	}
-	QwUserID = res.UserID
+	EmpCtx.QwUserID = res.UserID
 	return nil
 }
 
-func GetErpAuthorizeCode(ctx context.Context, client *http.Client) error {
+func GetErpAuthorizeCode(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
 	log.Printf("[HRSync Callback : GetErpAuthorizeCode] 进入 GetErpAuthorizeCode")
 	// 构造并发送获取 ERP 授权码请求
 	u := ErpBaseURL + "/webapi/OAuth2/GetAuthorizeCode?clientid=" + url.QueryEscape(ErpClientID) + "&clientsecret=" + url.QueryEscape(ErpClientSecret)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -529,17 +576,17 @@ func GetErpAuthorizeCode(ctx context.Context, client *http.Client) error {
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return err
 	}
-	ErpCode = res.Data
+	EmpCtx.ErpCode = res.Data
 	return nil
 }
 
-func GetErpToken(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : GetErpToken] 进入 GetErpToken, ErpOrgCode=%s", ErpOrgCode)
+func GetErpToken(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : GetErpToken] 进入 GetErpToken, ErpOrgCode=%s", EmpCtx.ErpOrgCode)
 	// 构造并发送 ERP 登录获取 Token 请求
-	q := url.Values{"userCode": {ErpUserCode}, "entcode": {ErpEntcode}, "orgcode": {ErpOrgCode}, "code": {ErpCode}}
+	q := url.Values{"userCode": {ErpUserCode}, "entcode": {ErpEntcode}, "orgcode": {EmpCtx.ErpOrgCode}, "code": {EmpCtx.ErpCode}}
 	u := ErpBaseURL + "/webapi/OAuth2/Login?" + q.Encode()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -552,14 +599,14 @@ func GetErpToken(ctx context.Context, client *http.Client) error {
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return err
 	}
-	ErpToken = res.Data
+	EmpCtx.ErpToken = res.Data
 	return nil
 }
 
-func CreateErpContact(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : CreateErpContact] 进入 CreateErpContact, EmpNum=%s, EmpName=%s", EmpNum, EmpName)
+func CreateErpContact(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : CreateErpContact] 进入 CreateErpContact, EmpNum=%s, EmpName=%s", EmpCtx.EmpNum, EmpCtx.EmpName)
 	// 拆分员工姓名（姓取首字，名取其余字符）
-	runes := []rune(EmpName)
+	runes := []rune(EmpCtx.EmpName)
 	var lastName, firstName string
 	if len(runes) > 0 {
 		lastName, firstName = string(runes[:1]), string(runes[1:])
@@ -567,19 +614,19 @@ func CreateErpContact(ctx context.Context, client *http.Client) error {
 
 	// 构造联系对象请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"OtherID":           Hao2EmpID,
-		"Code":              EmpNum,
-		"Name":              EmpName,
+		"OtherID":           EmpCtx.Hao2EmpID,
+		"Code":              EmpCtx.EmpNum,
+		"Name":              EmpCtx.EmpName,
 		"ContactType":       0,
 		"IsEmailNotify":     true,
 		"IsMessageNotify":   true,
 		"IsEmployeeContact": true,
 		"PersonName": map[string]string{
-			"DisplayName": EmpName,
+			"DisplayName": EmpCtx.EmpName,
 			"LastName":    lastName,
 			"FirstName":   firstName},
 		"Mobils": []map[string]any{{
-			"MobilNum":  EmpMobile,
+			"MobilNum":  EmpCtx.EmpMobile,
 			"Usage":     1,
 			"IsDefault": true}},
 	}}
@@ -588,8 +635,8 @@ func CreateErpContact(ctx context.Context, client *http.Client) error {
 	// 发送创建联系对象 POST 请求
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/Contact/Create", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
+	req.Header.Set("token", EmpCtx.ErpToken)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -599,17 +646,17 @@ func CreateErpContact(ctx context.Context, client *http.Client) error {
 	if err := checkErpCreateResult(resp.Body); err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback : CreateErpContact] 创建%s的ERP联系对象成功", EmpName)
+	log.Printf("[HRSync Callback : CreateErpContact] 创建%s的ERP联系对象成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func CreateErpUser(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : CreateErpUser] 进入 CreateErpUser, EmpMobile=%s, EmpName=%s", EmpMobile, EmpName)
+func CreateErpUser(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : CreateErpUser] 进入 CreateErpUser, EmpMobile=%s, EmpName=%s", EmpCtx.EmpMobile, EmpCtx.EmpName)
 	// 构造用户请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"Code": EmpMobile, "Name": EmpName, "DisplayName": EmpName,
+		"Code": EmpCtx.EmpMobile, "Name": EmpCtx.EmpName, "DisplayName": EmpCtx.EmpName,
 		"LoginLanguage": map[string]string{"Code": "zh-CN"},
-		"Contact":       map[string]string{"Code": EmpNum},
+		"Contact":       map[string]string{"Code": EmpCtx.EmpNum},
 		"IsAlive":       true,
 		"Effective": map[string]string{
 			"IsEffective":   "true",
@@ -621,8 +668,8 @@ func CreateErpUser(ctx context.Context, client *http.Client) error {
 	// 发送创建用户 POST 请求
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/UserInfo/Create", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
+	req.Header.Set("token", EmpCtx.ErpToken)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -632,34 +679,34 @@ func CreateErpUser(ctx context.Context, client *http.Client) error {
 	if err := checkErpCreateResult(resp.Body); err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback : CreateErpUser] 创建%s的ERP用户成功", EmpName)
+	log.Printf("[HRSync Callback : CreateErpUser] 创建%s的ERP用户成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func CreateOperator(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : CreateOperator] 进入 CreateOperator, EmpNum=%s, EmpName=%s", EmpNum, EmpName)
+func CreateOperator(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : CreateOperator] 进入 CreateOperator, EmpNum=%s, EmpName=%s", EmpCtx.EmpNum, EmpCtx.EmpName)
 	// 构造业务员请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
 		"Org_Code":  "",
 		"Dept_Code": ErpOperatorDeptCode,
-		"Code":      EmpNum,
-		"Name":      EmpName,
+		"Code":      EmpCtx.EmpNum,
+		"Name":      EmpCtx.EmpName,
 		"OperatorLine": []map[string]int{{
 			"OperatorType": ErpOperatorType,
 			"OperateType":  ErpOperateType}},
-		"Contact_Code":            EmpNum,
+		"Contact_Code":            EmpCtx.EmpNum,
 		"Effective_IsEffective":   true,
 		"Effective_EffectiveDate": time.Now().Format("2006.01.02"),
 		"Effective_DisableDate":   ErpDisableDate,
-		"OtherID":                 Hao2EmpID,
+		"OtherID":                 EmpCtx.Hao2EmpID,
 	}}
 	body, _ := json.Marshal(payload)
 
 	// 发送创建业务员 POST 请求
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/Operator/Create", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
+	req.Header.Set("token", EmpCtx.ErpToken)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -669,30 +716,30 @@ func CreateOperator(ctx context.Context, client *http.Client) error {
 	if err := checkErpCreateResult(resp.Body); err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback : CreateOperator] 创建%s的ERP业务员成功", EmpName)
+	log.Printf("[HRSync Callback : CreateOperator] 创建%s的ERP业务员成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : CreatePersonInfoDoc] 进入 CreatePersonInfoDoc, EmpNum=%s, EmpName=%s", EmpNum, EmpName)
+func CreatePersonInfoDoc(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : CreatePersonInfoDoc] 进入 CreatePersonInfoDoc, EmpNum=%s, EmpName=%s", EmpCtx.EmpNum, EmpCtx.EmpName)
 	// 构造人员信息请求体（对象格式）
-	today, posCode := time.Now().Format("2006.01.02"), ErpPositionPrefix+ErpWhichOrg
+	today, posCode := time.Now().Format("2006.01.02"), ErpPositionPrefix+EmpCtx.ErpWhichOrg
 	payload := map[string]any{
-		"ContactCode":     EmpNum,
+		"ContactCode":     EmpCtx.EmpNum,
 		"NationalityCode": ErpNationalityCode,
 		"CertificateType": ErpCertificateType,
-		"PersonID":        EmpMobile,
-		"Name":            EmpName,
+		"PersonID":        EmpCtx.EmpMobile,
+		"Name":            EmpCtx.EmpName,
 		"OccupationDate":  today,
 		"EmployeeArchives": []map[string]any{{
-			"WorkingOrgCode":     ErpOrgCode,
+			"WorkingOrgCode":     EmpCtx.ErpOrgCode,
 			"PersonCategoryCode": ErpPersonCategoryCode,
-			"EmployeeCode":       EmpNum,
+			"EmployeeCode":       EmpCtx.EmpNum,
 			"EntranceDate":       today,
-			"BusinessOrgCode":    ErpOrgCode,
+			"BusinessOrgCode":    EmpCtx.ErpOrgCode,
 			"PositionCode":       posCode}},
 		"EmployeeAssignments": []map[string]any{{
-			"BusinessOrgCode": ErpOrgCode,
+			"BusinessOrgCode": EmpCtx.ErpOrgCode,
 			"PositionCode":    posCode,
 			"AssgnBeginDate":  today}},
 	}
@@ -701,8 +748,8 @@ func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
 	// 发送创建人员信息 POST 请求
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/PersonInfoDoc/CreatePersonInfo", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
+	req.Header.Set("token", EmpCtx.ErpToken)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -726,20 +773,20 @@ func CreatePersonInfoDoc(ctx context.Context, client *http.Client) error {
 		}
 		return errors.New("ERP 接口返回失败")
 	}
-	log.Printf("[HRSync Callback : CreatePersonInfoDoc] 创建%s的ERP人员信息成功", EmpName)
+	log.Printf("[HRSync Callback : CreatePersonInfoDoc] 创建%s的ERP人员信息成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func DisableQwMember(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : DisableQwMember] 进入 DisableQwMember, QwUserID=%s", QwUserID)
+func DisableQwMember(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : DisableQwMember] 进入 DisableQwMember, QwUserID=%s", EmpCtx.QwUserID)
 	// 构造并发送更新成员（禁用）请求
-	u := QwBaseURL + "/cgi-bin/user/update?access_token=" + url.QueryEscape(QwAccessToken)
+	u := QwBaseURL + "/cgi-bin/user/update?access_token=" + url.QueryEscape(BatchCtx.QwAccessToken)
 	body, _ := json.Marshal(map[string]any{
-		"userid": QwUserID,
+		"userid": EmpCtx.QwUserID,
 		"enable": 0})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -757,17 +804,17 @@ func DisableQwMember(ctx context.Context, client *http.Client) error {
 	if res.Errcode != 0 {
 		return errors.New(res.Errmsg)
 	}
-	log.Printf("[HRSync Callback : DisableQwMember] 禁用%s的企微成员成功", EmpName)
+	log.Printf("[HRSync Callback : DisableQwMember] 禁用%s的企微成员成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func DeleteOperator(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : DeleteOperator] 进入 DeleteOperator, EmpNum=%s, ErpOrgCode=%s", EmpNum, ErpOrgCode)
+func DeleteOperator(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : DeleteOperator] 进入 DeleteOperator, EmpNum=%s, ErpOrgCode=%s", EmpCtx.EmpNum, EmpCtx.ErpOrgCode)
 	// 构造删除业务员请求体（U9C 接口要求数组格式）
 	payload := []map[string]string{{
-		"Code":     EmpNum,
-		"Org_Code": ErpOrgCode,
-		"OtherID":  Hao2EmpID,
+		"Code":     EmpCtx.EmpNum,
+		"Org_Code": EmpCtx.ErpOrgCode,
+		"OtherID":  EmpCtx.Hao2EmpID,
 	}}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -780,8 +827,8 @@ func DeleteOperator(ctx context.Context, client *http.Client) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
+	req.Header.Set("token", EmpCtx.ErpToken)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -791,19 +838,19 @@ func DeleteOperator(ctx context.Context, client *http.Client) error {
 	if err := checkErpCreateResult(resp.Body); err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback : DeleteOperator] 删除%s的ERP业务员成功", EmpName)
+	log.Printf("[HRSync Callback : DeleteOperator] 删除%s的ERP业务员成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func DisableOperator(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : DisableOperator] 进入 DisableOperator, EmpNum=%s, ErpOrgCode=%s", EmpNum, ErpOrgCode)
+func DisableOperator(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : DisableOperator] 进入 DisableOperator, EmpNum=%s, ErpOrgCode=%s", EmpCtx.EmpNum, EmpCtx.ErpOrgCode)
 	// 构造失效业务员请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"Org_Code":                ErpOrgCode,
+		"Org_Code":                EmpCtx.ErpOrgCode,
 		"Dept_Code":               ErpOperatorDeptCode,
-		"Code":                    EmpNum,
-		"Name":                    EmpName,
-		"OtherID":                 Hao2EmpID,
+		"Code":                    EmpCtx.EmpNum,
+		"Name":                    EmpCtx.EmpName,
+		"OtherID":                 EmpCtx.Hao2EmpID,
 		"OperatorLine":            []map[string]int{{"ID": 0, "OperateType": 2, "OperatorType": ErpOperatorType}},
 		"Effective_IsEffective":   false,
 		"Effective_EffectiveDate": ErpEffectiveDate,
@@ -821,10 +868,10 @@ func DisableOperator(ctx context.Context, client *http.Client) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
+	req.Header.Set("token", EmpCtx.ErpToken)
 
 	// 发送请求并确保关闭响应体
-	resp, err := client.Do(req)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -834,15 +881,15 @@ func DisableOperator(ctx context.Context, client *http.Client) error {
 	if err := checkErpCreateResult(resp.Body); err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback : DisableOperator] 失效%s的ERP业务员成功", EmpName)
+	log.Printf("[HRSync Callback : DisableOperator] 失效%s的ERP业务员成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func DeleteErpUser(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : DeleteErpUser] 进入 DeleteErpUser, EmpMobile=%s", EmpMobile)
+func DeleteErpUser(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : DeleteErpUser] 进入 DeleteErpUser, EmpMobile=%s", EmpCtx.EmpMobile)
 	// 构造删除用户请求体（U9C 接口要求数组格式）
 	payload := []map[string]string{{
-		"Code": EmpMobile,
+		"Code": EmpCtx.EmpMobile,
 	}}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -855,8 +902,8 @@ func DeleteErpUser(ctx context.Context, client *http.Client) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
+	req.Header.Set("token", EmpCtx.ErpToken)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -866,16 +913,16 @@ func DeleteErpUser(ctx context.Context, client *http.Client) error {
 	if err := checkErpCreateResult(resp.Body); err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback : DeleteErpUser] 删除%s的ERP用户成功", EmpName)
+	log.Printf("[HRSync Callback : DeleteErpUser] 删除%s的ERP用户成功！", EmpCtx.EmpName)
 	return nil
 }
 
-func DisableErpUser(ctx context.Context, client *http.Client) error {
-	log.Printf("[HRSync Callback : DisableErpUser] 进入 DisableErpUser, EmpMobile=%s", EmpMobile)
+func DisableErpUser(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpContext) error {
+	log.Printf("[HRSync Callback : DisableErpUser] 进入 DisableErpUser, EmpMobile=%s", EmpCtx.EmpMobile)
 	// 构造失效用户请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"Code":    EmpMobile,
-		"Name":    EmpName,
+		"Code":    EmpCtx.EmpMobile,
+		"Name":    EmpCtx.EmpName,
 		"IsAlive": false,
 		"Effective": map[string]string{
 			"IsEffective":   "false",
@@ -894,8 +941,8 @@ func DisableErpUser(ctx context.Context, client *http.Client) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("token", ErpToken)
-	resp, err := client.Do(req)
+	req.Header.Set("token", EmpCtx.ErpToken)
+	resp, err := BatchCtx.http_client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -905,7 +952,7 @@ func DisableErpUser(ctx context.Context, client *http.Client) error {
 	if err := checkErpCreateResult(resp.Body); err != nil {
 		return err
 	}
-	log.Printf("[HRSync Callback : DisableErpUser] 失效%s的ERP用户成功", EmpName)
+	log.Printf("[HRSync Callback : DisableErpUser] 失效%s的ERP用户成功！", EmpCtx.EmpName)
 	return nil
 }
 
