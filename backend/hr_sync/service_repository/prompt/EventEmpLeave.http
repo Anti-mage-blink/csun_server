@@ -16,35 +16,25 @@ Content-Type: application/json
     "app_secret": "{{2Hao_app_secret}}"
 }
 
-###
+### 查找员工（关键字）
 // 员工信息
 @emp_name = 安贞桦测试6
-@emp_2hao_id = {{get2HaoEmpByKeyword.response.body.$.data.objects[0].id}}
-@emp_num = {{get2HaoEmpInfo.response.body.$.data.emp_no}}
-@emp_mobile = {{get2HaoEmpInfo.response.body.$.data.mobile}}
-@2hao_init_dep_id = {{get2HaoEmpInfo.response.body.$.data.department_id}}
 
 
-### 查找员工（关键字）
 # @name get2HaoEmpByKeyword
 GET https://openapi.2haohr.com/api/employees/search/
     ?access_token={{2Hao_access_token}}
     &keyword={{emp_name}}
 
 ### 获取员工信息
+@emp_2hao_id = {{get2HaoEmpByKeyword.response.body.$.data.objects[0].id}}
+@emp_num = {{get2HaoEmpInfo.response.body.$.data.emp_no}}
+@emp_mobile = {{get2HaoEmpInfo.response.body.$.data.mobile}}
+@2hao_init_dep_id = {{get2HaoEmpInfo.response.body.$.data.department_id}}
+
 # @name get2HaoEmpInfo
 GET https://openapi.2haohr.com/api/employees/{{emp_2hao_id}}/
     ?access_token={{2Hao_access_token}}
-
-### 查找组织（株洲）
-@dep_name_zhuzhou = 湖南世鑫新材料有限公司
-@dep_name_chengdu = 世鑫新材料（成都）有限公司
-@root_dep_id = {{get2HaoDepIdByKeyword.response.body.$.data.objects[0].id}}
-
-# @name get2HaoDepIdByKeyword
-GET https://openapi.2haohr.com/api/departments/search_dept/
-    ?access_token={{2Hao_access_token}}
-    &keyword={{dep_name_zhuzhou}}
 
 // 【企业微信】
 ### 企微-获取AccessToken
@@ -57,10 +47,9 @@ GET https://qyapi.weixin.qq.com/cgi-bin/gettoken
     ?corpid={{qw_corpid}}
     &corpsecret={{qw_corpsecret}}
 
-
+### 企微-手机号换userid
 @qw_userid = {{getUserId.response.body.$.userid}}
 
-### 企微-手机号换userid
 # @name getUserId
 POST https://qyapi.weixin.qq.com/cgi-bin/user/getuserid
     ?access_token={{qw_access_token}}
@@ -81,8 +70,7 @@ Content-Type: application/json
     "enable": "0"
 }
 
-// 两路并发-第二路【ERP】
-
+// 【ERP】
 ### 获取授权码
 @ERP_clientid = APP1
 @ERP_clientsecret = 9164cea5b2c248f7b2379722ea03c1b9
@@ -95,6 +83,7 @@ GET http://111.22.74.80:9001/u9c/webapi/OAuth2/GetAuthorizeCode
 ### 获取Token
 @ERP_userCode = 15202987004
 @ERP_entcode = 301
+// 【要改】
 @ERP_orgcode = 101
 @ERP_code = {{getAuthorizeCode.response.body.$.Data}}
 @ERP_token = {{getAccessToken.response.body.$.Data}}
@@ -116,10 +105,92 @@ token: {{ERP_token}}
         "Code": "{{emp_mobile}}",
         "Name": "{{emp_name}}",
         "Effective": {
-            "IsEffective": "false",
+            "IsEffective": "true",
             "EffectiveDate": "2026.09.01",
             "DisableDate": "9999.12.31"
         }
     }
 ]
+
+// 优先删除（倒序）
+// 人员信息（删除没接口，只能修改）：无法实现，因为ID必填
+### 删除业务员——成功
+POST http://111.22.74.80:9001/u9c/webapi/Operator/Delete
+Content-Type: application/json
+token: {{ERP_token}}
+
+[
+    {
+        "Code": "{{emp_num}}",
+        "Org_Code": "{{ERP_orgcode}}",
+        "OtherID": "None"
+    }
+]
+
+### 修改业务员（尝试性修改：“部门编码”必填，可考虑）
+POST http://111.22.74.80:9001/u9c/webapi/Operator/Modify
+Content-Type: application/json
+token: {{ERP_token}}
+
+[
+    {
+        "Org_Code": "{{ERP_orgcode}}",
+        "Dept_Code": "DFP",
+        "Code": "{{emp_num}}",
+        "Name": "{{emp_name}}",
+        "OtherID": "None",
+        "OperatorLine": [
+            {
+                "ID": 0,
+                "OperateType": 2,
+                "OperatorType": 13,
+            }
+        ],
+        "Effective_IsEffective": false,
+        "Effective_EffectiveDate": "2026.10.01",
+        "Effective_DisableDate": "2026.12.31"
+    }
+]
+
+### 删除用户——成功（修改用户已实现）
+POST http://111.22.74.80:9001/u9c/webapi/UserInfo/Delete
+Content-Type: application/json
+token: {{ERP_token}}
+
+[
+    {
+            "Code": "{{emp_mobile}}",
+    }
+]
+
+### 删除联系对象——无法实现，因为被引用
+POST http://111.22.74.80:9001/u9c/webapi/Contact/Delete
+Content-Type: application/json
+token: {{ERP_token}}
+
+[
+    {
+        "OtherID": "None",
+        "Code": "{{emp_num}}"
+    }
+]
+
+### 修改联系对象——无法修改，没有字段
+POST http://111.22.74.80:9001/u9c/webapi/Contact/Modify
+Content-Type: application/json
+token: {{ERP_token}}
+
+[
+    {
+        "OtherID": "None",
+        "Code": "{{emp_num}}",
+
+    }
+]
+
+
+
+
+
+
 

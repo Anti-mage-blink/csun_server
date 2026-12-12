@@ -1,6 +1,6 @@
 import React from 'react';
 import { Card } from 'antd';
-import { NativeDataTable } from '../../components/NativeDataTable';
+import { NativeDataTable } from '@/components/NativeDataTable';
 
 const ProductManage: React.FC = () => {
   // 显示字段数组

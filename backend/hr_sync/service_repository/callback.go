@@ -131,6 +131,7 @@ const (
 	ErpOperatorDeptCode   = "DFP"
 	ErpOperatorType       = 13
 	ErpOperateType        = 0
+	ErpEffectiveDate      = "2026.10.01"
 	ErpDisableDate        = "9999.12.31"
 	ErpNationalityCode    = "142"
 	ErpCertificateType    = 0
@@ -165,7 +166,9 @@ var (
 	ErpWhichOrg string
 )
 
-// HandleEmpAdd
+// 业务背景：
+// 员工新增：有可能一次新增多个
+// 员工离职：每次只会操作一个员工离职
 func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackParams) error {
 	log.Printf("[HRSync Callback : HandleEmpAdd] 进入 HandleEmpAdd")
 	// 0. 拿出员工id并赋给Hao2EmpID
@@ -228,10 +231,6 @@ func (s *callbackService) HandleEmpAdd(ctx context.Context, params *CallbackPara
 	return nil
 }
 
-// 离职事件，调用同一个处理函数HandleEmpLeave
-// 函数名：HandleEmpLeave
-// 传入参数：CallbackParams，其他看着办
-// 要求：每个http请求调用，都用Go经典的net/http
 func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackParams) error {
 	log.Printf("[HRSync Callback : HandleEmpLeave] 进入 HandleEmpLeave")
 	// 处理过程
@@ -297,11 +296,28 @@ func (s *callbackService) HandleEmpLeave(ctx context.Context, params *CallbackPa
 			return
 		}
 
-		// 5.3 失效联系对象DisableErpContact
-		if erpErr = DisableErpUser(ctx, client); erpErr != nil {
-			return
+		// 倒序删除：人员信息、业务员、用户、联系对象
+		// 无法删除：人员信息、联系对象
+		// 人员信息（删除没接口，只能修改）：无法实现，因为数据表ID必填
+		// 联系对象：被人员信息引用
+
+		// 删除业务员：成功则跳过失效业务员，失败则记录错误并执行失效业务员
+		if err := DeleteOperator(ctx, client); err != nil {
+			erpErr = errors.Join(erpErr, err)
+			// 失效业务员
+			if err := DisableOperator(ctx, client); err != nil {
+				erpErr = errors.Join(erpErr, err)
+			}
 		}
 
+		// 删除用户：成功则跳过失效用户，失败则记录错误并执行失效用户
+		if err := DeleteErpUser(ctx, client); err != nil {
+			erpErr = errors.Join(erpErr, err)
+			// 失效用户
+			if err := DisableErpUser(ctx, client); err != nil {
+				erpErr = errors.Join(erpErr, err)
+			}
+		}
 	}()
 
 	wg.Wait()
@@ -742,16 +758,123 @@ func DisableQwMember(ctx context.Context, client *http.Client) error {
 	return nil
 }
 
+func DeleteOperator(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback : DeleteOperator] 进入 DeleteOperator, EmpNum=%s, ErpOrgCode=%s", EmpNum, ErpOrgCode)
+	// 构造删除业务员请求体（U9C 接口要求数组格式）
+	payload := []map[string]string{{
+		"Code":     EmpNum,
+		"Org_Code": ErpOrgCode,
+		"OtherID":  "None",
+	}}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	// 发送删除业务员 POST 请求
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/Operator/Delete", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	if err := checkErpCreateResult(resp.Body); err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback : DeleteOperator] 删除%s的ERP业务员成功", EmpName)
+	return nil
+}
+
+func DisableOperator(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback : DisableOperator] 进入 DisableOperator, EmpNum=%s, ErpOrgCode=%s", EmpNum, ErpOrgCode)
+	// 构造失效业务员请求体（U9C 接口要求数组格式）
+	payload := []map[string]any{{
+		"Org_Code": ErpOrgCode, "Dept_Code": ErpOperatorDeptCode,
+		"Code": EmpNum, "Name": EmpName, "OtherID": "None",
+		"OperatorLine":            []map[string]int{{"ID": 0, "OperateType": 2, "OperatorType": ErpOperatorType}},
+		"Effective_IsEffective":   false,
+		"Effective_EffectiveDate": ErpEffectiveDate,
+		"Effective_DisableDate":   time.Now().Format("2006.01.02"),
+	}}
+	// 序列化请求体
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	// 构造修改业务员 POST 请求
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/Operator/Modify", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+
+	// 发送请求并确保关闭响应体
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	if err := checkErpCreateResult(resp.Body); err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback : DisableOperator] 失效%s的ERP业务员成功", EmpName)
+	return nil
+}
+
+func DeleteErpUser(ctx context.Context, client *http.Client) error {
+	log.Printf("[HRSync Callback : DeleteErpUser] 进入 DeleteErpUser, EmpMobile=%s", EmpMobile)
+	// 构造删除用户请求体（U9C 接口要求数组格式）
+	payload := []map[string]string{{
+		"Code": EmpMobile,
+	}}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+
+	// 发送删除用户 POST 请求
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ErpBaseURL+"/webapi/UserInfo/Delete", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("token", ErpToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	// 解析并校验 U9C 返回结果
+	if err := checkErpCreateResult(resp.Body); err != nil {
+		return err
+	}
+	log.Printf("[HRSync Callback : DeleteErpUser] 删除%s的ERP用户成功", EmpName)
+	return nil
+}
+
 func DisableErpUser(ctx context.Context, client *http.Client) error {
 	log.Printf("[HRSync Callback : DisableErpUser] 进入 DisableErpUser, EmpMobile=%s", EmpMobile)
 	// 构造失效用户请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"Code": EmpMobile,
-		"Name": EmpName,
+		"Code":    EmpMobile,
+		"Name":    EmpName,
+		"IsAlive": false,
 		"Effective": map[string]string{
 			"IsEffective":   "false",
-			"EffectiveDate": time.Now().Format("2006.01.02"),
-			"DisableDate":   ErpDisableDate,
+			"EffectiveDate": ErpEffectiveDate,
+			"DisableDate":   time.Now().Format("2006.01.02"),
 		},
 	}}
 	body, err := json.Marshal(payload)
