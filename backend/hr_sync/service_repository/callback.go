@@ -18,10 +18,9 @@ import (
 )
 
 const (
-	EventKeyTest           = "event_test"
-	EventKeyEmployeeAdd    = "employee_add"
-	EventKeyEmployeeLeave  = "employee_leave"
-	EventKeyEmployeeDelete = "employee_delete"
+	EventKeyTest          = "event_test"
+	EventKeyEmployeeAdd   = "employee_add"
+	EventKeyEmployeeLeave = "employee_leave"
 
 	ResultCodeSuccess = "SUCCESS"
 	ResultCodeFail    = "FAIL"
@@ -75,27 +74,26 @@ func (s *callbackService) HandleCallback(ctx context.Context, params *CallbackPa
 		return nil, errors.New("回调事件 key 不能为空")
 	}
 
-	log.Printf("[HRSync Callback : HandleCallback] 收到回调事件: key=%s, data=%s", params.Key, string(params.Data))
-
 	switch params.Key {
 	case EventKeyTest:
+		log.Printf("[HRSync Callback : HandleCallback] 收到回调事件: key=%s, data=%s", params.Key, string(params.Data))
 		return &CallbackResult{
 			ResultCode: ResultCodeSuccess,
 			ResultMsg:  ResultMsgOK,
 		}, nil
 	case EventKeyEmployeeAdd:
+		log.Printf("[HRSync Callback : HandleCallback] 收到回调事件: key=%s, data=%s", params.Key, string(params.Data))
 		if err := s.HandleEmpAdd(ctx, params); err != nil {
 			return nil, err
 		}
 		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
 	case EventKeyEmployeeLeave:
+		log.Printf("[HRSync Callback : HandleCallback] 收到回调事件: key=%s, data=%s", params.Key, string(params.Data))
 		if err := s.HandleEmpLeave(ctx, params); err != nil {
 			return nil, err
 		}
 		return &CallbackResult{ResultCode: ResultCodeSuccess, ResultMsg: ResultMsgOK}, nil
 	default:
-		// 未接入具体同步逻辑前先按规范应答 SUCCESS，避免 2号人事判定回调失败触发重试或停用回调
-		log.Printf("[HRSync Callback : HandleCallback] 暂未绑定具体业务处理的事件类型: key=%s", params.Key)
 		return &CallbackResult{
 			ResultCode: ResultCodeSuccess,
 			ResultMsg:  ResultMsgOK,
@@ -642,7 +640,10 @@ func CreateOperator(ctx context.Context, client *http.Client) error {
 	log.Printf("[HRSync Callback : CreateOperator] 进入 CreateOperator, EmpNum=%s, EmpName=%s", EmpNum, EmpName)
 	// 构造业务员请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"Org_Code": "", "Dept_Code": ErpOperatorDeptCode, "Code": EmpNum, "Name": EmpName,
+		"Org_Code":  "",
+		"Dept_Code": ErpOperatorDeptCode,
+		"Code":      EmpNum,
+		"Name":      EmpName,
 		"OperatorLine": []map[string]int{{
 			"OperatorType": ErpOperatorType,
 			"OperateType":  ErpOperateType}},
@@ -733,7 +734,9 @@ func DisableQwMember(ctx context.Context, client *http.Client) error {
 	log.Printf("[HRSync Callback : DisableQwMember] 进入 DisableQwMember, QwUserID=%s", QwUserID)
 	// 构造并发送更新成员（禁用）请求
 	u := QwBaseURL + "/cgi-bin/user/update?access_token=" + url.QueryEscape(QwAccessToken)
-	body, _ := json.Marshal(map[string]any{"userid": QwUserID, "enable": "0"})
+	body, _ := json.Marshal(map[string]any{
+		"userid": QwUserID,
+		"enable": 0})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
@@ -764,7 +767,7 @@ func DeleteOperator(ctx context.Context, client *http.Client) error {
 	payload := []map[string]string{{
 		"Code":     EmpNum,
 		"Org_Code": ErpOrgCode,
-		"OtherID":  "None",
+		"OtherID":  Hao2EmpID,
 	}}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -796,8 +799,11 @@ func DisableOperator(ctx context.Context, client *http.Client) error {
 	log.Printf("[HRSync Callback : DisableOperator] 进入 DisableOperator, EmpNum=%s, ErpOrgCode=%s", EmpNum, ErpOrgCode)
 	// 构造失效业务员请求体（U9C 接口要求数组格式）
 	payload := []map[string]any{{
-		"Org_Code": ErpOrgCode, "Dept_Code": ErpOperatorDeptCode,
-		"Code": EmpNum, "Name": EmpName, "OtherID": "None",
+		"Org_Code":                ErpOrgCode,
+		"Dept_Code":               ErpOperatorDeptCode,
+		"Code":                    EmpNum,
+		"Name":                    EmpName,
+		"OtherID":                 Hao2EmpID,
 		"OperatorLine":            []map[string]int{{"ID": 0, "OperateType": 2, "OperatorType": ErpOperatorType}},
 		"Effective_IsEffective":   false,
 		"Effective_EffectiveDate": ErpEffectiveDate,
