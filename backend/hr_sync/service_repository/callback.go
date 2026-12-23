@@ -149,7 +149,7 @@ const (
 	ErpOperatorDeptCode   = "DFP"
 	ErpOperatorType       = 13
 	ErpOperateType        = 0
-	ErpEffectiveDate      = "2026.10.01"
+	ErpEffectiveDate      = "2000.01.01"
 	ErpDisableDate        = "9999.12.31"
 	ErpNationalityCode    = "142"
 	ErpCertificateType    = 0
@@ -429,9 +429,6 @@ func GetHao2EmpInfo(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpCont
 			DepartmentID string `json:"department_id"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return fmt.Errorf("解析2号人事员工信息失败: %w, body=%s", err, string(raw))
-	}
 
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return err
@@ -660,7 +657,7 @@ func CreateErpUser(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpConte
 		"IsAlive":       true,
 		"Effective": map[string]string{
 			"IsEffective":   "true",
-			"EffectiveDate": time.Now().Format("2006.01.02"),
+			"EffectiveDate": "2000.01.01",
 			"DisableDate":   ErpDisableDate},
 	}}
 	body, _ := json.Marshal(payload)
@@ -696,7 +693,7 @@ func CreateOperator(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpCont
 			"OperateType":  ErpOperateType}},
 		"Contact_Code":            EmpCtx.EmpNum,
 		"Effective_IsEffective":   true,
-		"Effective_EffectiveDate": time.Now().Format("2006.01.02"),
+		"Effective_EffectiveDate": "2000.01.01",
 		"Effective_DisableDate":   ErpDisableDate,
 		"OtherID":                 EmpCtx.Hao2EmpID,
 	}}
