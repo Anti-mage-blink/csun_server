@@ -657,7 +657,7 @@ func CreateErpUser(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpConte
 		"IsAlive":       true,
 		"Effective": map[string]string{
 			"IsEffective":   "true",
-			"EffectiveDate": "2000.01.01",
+			"EffectiveDate": ErpEffectiveDate,
 			"DisableDate":   ErpDisableDate},
 	}}
 	body, _ := json.Marshal(payload)
@@ -693,7 +693,7 @@ func CreateOperator(ctx context.Context, BatchCtx *BatchContext, EmpCtx *EmpCont
 			"OperateType":  ErpOperateType}},
 		"Contact_Code":            EmpCtx.EmpNum,
 		"Effective_IsEffective":   true,
-		"Effective_EffectiveDate": "2000.01.01",
+		"Effective_EffectiveDate": ErpEffectiveDate,
 		"Effective_DisableDate":   ErpDisableDate,
 		"OtherID":                 EmpCtx.Hao2EmpID,
 	}}
